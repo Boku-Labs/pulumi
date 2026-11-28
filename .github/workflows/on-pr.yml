@@ -10,7 +10,7 @@ permissions:
 
 on:
   pull_request:
-    # The Boku release workflow runs the PR checks for the fork's patches.
+    # Boku CI runs the PR checks for the fork's patches.
     branches-ignore:
       - 'boku/patches'
     paths-ignore:

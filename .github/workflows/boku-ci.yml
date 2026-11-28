@@ -1,0 +1,54 @@
+name: Boku CI
+
+on:
+  pull_request:
+    branches:
+      - 'boku/patches'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: boku-ci-${{ github.ref }}
+
+jobs:
+  build:
+    if: github.repository == 'Boku-Labs/pulumi'
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x64
+          - runner: macos-15
+            platform: darwin-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          persist-credentials: false
+      - name: Set PR build version
+        id: version
+        shell: bash
+        run: printf 'version=v%s-boku.pr\n' "$(<sdk/.version)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/build-boku-cli
+        with:
+          version: ${{ steps.version.outputs.version }}
+          platform: ${{ matrix.platform }}
+      - name: Lint workflows and test KMS configuration
+        if: matrix.platform == 'linux-x64'
+        shell: bash
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          make lint_actions
+          go -C pkg test -mod=readonly -short ./secrets/cloud ./cmd/pulumi/config
+
+  ci-ok:
+    if: ${{ always() && github.repository == 'Boku-Labs/pulumi' }}
+    needs: [build]
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Require both release builds
+        if: needs.build.result != 'success'
+        run: exit 1
