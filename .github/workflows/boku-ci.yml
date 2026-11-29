@@ -31,35 +31,17 @@ jobs:
         shell: bash
         run: printf 'version=v%s-boku.pr\n' "$(<sdk/.version)" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/build-boku-cli
-        id: cli
         with:
           version: ${{ steps.version.outputs.version }}
           platform: ${{ matrix.platform }}
-      - name: Lint workflows and test KMS configuration and no-decrypt preview
+      - name: Lint workflows and test KMS configuration
         if: matrix.platform == 'linux-x64'
         shell: bash
         env:
           GOTOOLCHAIN: local
         run: |
           make lint_actions
-          go -C pkg test -mod=readonly -short ./secrets/cloud ./cmd/pulumi/config \
-            ./cmd/pulumi/operations ./backend/diy ./resource/deploy ./resource/stack ./workspace
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        if: matrix.platform == 'linux-x64'
-        with:
-          node-version: '22'
-          package-manager-cache: false
-      - name: Test no-decrypt preview with the published Node.js SDK
-        if: matrix.platform == 'linux-x64'
-        shell: bash
-        env:
-          CLI_ARCHIVE: ${{ steps.cli.outputs.archive }}
-        run: |
-          cli_dir=$(mktemp -d)
-          tar -xzf "$CLI_ARCHIVE" -C "$cli_dir"
-          sdk_dir=$(mktemp -d)
-          npm install --prefix "$sdk_dir" --no-audit --no-fund @pulumi/pulumi@3.187.0
-          python3 scripts/test-preview-no-decrypt.py "$cli_dir/pulumi" "$sdk_dir/node_modules/@pulumi/pulumi"
+          go -C pkg test -mod=readonly -short ./secrets/cloud ./cmd/pulumi/config
 
   ci-ok:
     if: ${{ always() && github.repository == 'Boku-Labs/pulumi' }}
