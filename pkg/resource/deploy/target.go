@@ -35,10 +35,6 @@ type Target struct {
 	PreviewNoDecrypt bool
 }
 
-// redactedScalarConfigMarker is the root scalar envelope understood by the Node.js SDK
-// in dry runs and only for keys marked as secret. Objects use the SDK's nested marker.
-const redactedScalarConfigMarker = "\x00pulumi:no-decrypt:v1\x00"
-
 func configWithUnknownSecrets(v any) any {
 	switch v := v.(type) {
 	case []any:
@@ -73,7 +69,6 @@ func (t *Target) ProgramConfig() (map[config.Key]string, error) {
 			continue
 		}
 		if !value.Object() {
-			result[key] = redactedScalarConfigMarker
 			continue
 		}
 		obj, err := value.ToObjectWithUnknownSecrets()

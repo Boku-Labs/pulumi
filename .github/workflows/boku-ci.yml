@@ -49,18 +49,17 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
-      - name: Test no-decrypt preview with the fork Node.js SDK
+      - name: Test no-decrypt preview with the published Node.js SDK
         if: matrix.platform == 'linux-x64'
         shell: bash
         env:
           CLI_ARCHIVE: ${{ steps.cli.outputs.archive }}
-          PULUMI_VERSION: ${{ steps.version.outputs.version }}
         run: |
           cli_dir=$(mktemp -d)
           tar -xzf "$CLI_ARCHIVE" -C "$cli_dir"
-          make -C sdk/nodejs build_package
-          (cd sdk/nodejs && npx --no-install mocha bin/tests/config.spec.js bin/tests/stackReference.spec.js)
-          python3 scripts/test-preview-no-decrypt.py "$cli_dir/pulumi" sdk/nodejs/bin
+          sdk_dir=$(mktemp -d)
+          npm install --prefix "$sdk_dir" --no-audit --no-fund @pulumi/pulumi@3.187.0
+          python3 scripts/test-preview-no-decrypt.py "$cli_dir/pulumi" "$sdk_dir/node_modules/@pulumi/pulumi"
 
   ci-ok:
     if: ${{ always() && github.repository == 'Boku-Labs/pulumi' }}

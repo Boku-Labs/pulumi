@@ -515,104 +515,18 @@ func DeserializeUntypedDeployment(
 	return DeserializeDeploymentV3(ctx, *v3deployment, secretsProv)
 }
 
-// DeserializeRedactedDeploymentV3 deserializes a deployment with unknown secret values.
-func DeserializeRedactedDeploymentV3(ctx context.Context, deployment apitype.DeploymentV3) (*deploy.Snapshot, error) {
-	deployment.SecretsProviders = nil
-	deployment.Resources = slices.Clone(deployment.Resources)
-	for i := range deployment.Resources {
-		if err := redactResource(&deployment.Resources[i]); err != nil {
-			return nil, err
-		}
-	}
-	deployment.PendingOperations = slices.Clone(deployment.PendingOperations)
-	for i := range deployment.PendingOperations {
-		if err := redactResource(&deployment.PendingOperations[i].Resource); err != nil {
-			return nil, err
-		}
-	}
-	return DeserializeDeploymentV3(ctx, deployment, nil)
-}
+type secretReadMode bool
 
-func redactResource(res *apitype.ResourceV3) error {
-	var err error
-	res.Inputs, err = redactProperties(res.Inputs, nil)
-	if err != nil {
-		return err
-	}
-	res.Outputs, err = redactProperties(res.Outputs, res.AdditionalSecretOutputs)
-	if err != nil {
-		return err
-	}
-	res.ReplacementTrigger, err = redactProperty(res.ReplacementTrigger)
-	return err
-}
-
-func redactProperties(props map[string]any, secretKeys []resource.PropertyKey) (map[string]any, error) {
-	if props == nil {
-		return nil, nil
-	}
-	result := make(map[string]any, len(props))
-	for k, v := range props {
-		redacted, err := redactProperty(v)
-		if err != nil {
-			return nil, err
-		}
-		if slices.Contains(secretKeys, resource.PropertyKey(k)) {
-			redacted = unknownSecret()
-		}
-		result[k] = redacted
-	}
-	return result, nil
-}
-
-func redactProperty(prop any) (any, error) {
-	switch v := prop.(type) {
-	case *apitype.SecretV1:
-		if err := validateSecret(v); err != nil {
-			return nil, err
-		}
-		return unknownSecret(), nil
-	case map[string]any:
-		if sig, _ := v[resource.SigKey].(string); sig == resource.SecretSig {
-			secret, err := secretFromMap(v)
-			if err != nil {
-				return nil, err
-			}
-			if err := validateSecret(secret); err != nil {
-				return nil, err
-			}
-			for _, child := range v {
-				if _, err := redactProperty(child); err != nil {
-					return nil, err
-				}
-			}
-			return unknownSecret(), nil
-		}
-		return redactProperties(v, nil)
-	case []any:
-		result := make([]any, len(v))
-		for i, item := range v {
-			redacted, err := redactProperty(item)
-			if err != nil {
-				return nil, err
-			}
-			result[i] = redacted
-		}
-		return result, nil
-	default:
-		return prop, nil
-	}
-}
-
-func unknownSecret() *apitype.SecretV1 {
-	return &apitype.SecretV1{Sig: resource.SecretSig, Plaintext: `"` + computedValuePlaceholder + `"`}
-}
+const (
+	decryptSecrets secretReadMode = false
+	redactSecrets  secretReadMode = true
+)
 
 // DeserializeRedactedStackOutputs deserializes the root stack outputs with unknown secret values.
 func DeserializeRedactedStackOutputs(
 	ctx context.Context, deployment apitype.DeploymentV3,
 ) (resource.PropertyMap, error) {
-	return deserializeStackOutputs(ctx, deployment, nil, true)
+	return redactSecrets.deserializeStackOutputs(ctx, deployment, nil)
 }
 
 // DeserializeStackOutputs deserializes the stack outputs from a deployment.
@@ -622,14 +536,13 @@ func DeserializeStackOutputs(
 	deployment apitype.DeploymentV3,
 	secretsProv secrets.Provider,
 ) (resource.PropertyMap, error) {
-	return deserializeStackOutputs(ctx, deployment, secretsProv, false)
+	return decryptSecrets.deserializeStackOutputs(ctx, deployment, secretsProv)
 }
 
-func deserializeStackOutputs(
+func (mode secretReadMode) deserializeStackOutputs(
 	ctx context.Context,
 	deployment apitype.DeploymentV3,
 	secretsProv secrets.Provider,
-	redactSecrets bool,
 ) (resource.PropertyMap, error) {
 	tracer := otel.Tracer("pulumi-cli")
 	ctx, span := cmdutil.StartSpan(ctx, tracer, "stack.DeserializeStackOutputs")
@@ -648,14 +561,9 @@ func deserializeStackOutputs(
 		return nil, nil
 	}
 
-	if redactSecrets {
-		outputs, err := redactProperties(stackResource.Outputs, stackResource.AdditionalSecretOutputs)
-		if err != nil {
-			return nil, err
-		}
-		return DecryptStackOutputs(ctx, outputs, nil, nil)
-	}
-	return DecryptStackOutputs(ctx, stackResource.Outputs, deployment.SecretsProviders, secretsProv)
+	return mode.deserializeStackOutputProperties(
+		ctx, *stackResource, deployment.SecretsProviders, secretsProv,
+	)
 }
 
 // DecryptStackOutputs deserializes the serialized outputs of a root stack resource. It resolves
@@ -666,23 +574,30 @@ func DecryptStackOutputs(
 	secretsProviders *apitype.SecretsProvidersV1,
 	secretsProv secrets.Provider,
 ) (resource.PropertyMap, error) {
-	secretsManager, err := initializeSecretsManager(ctx, secretsProviders, secretsProv)
-	if err != nil {
-		return nil, err
-	}
+	return decryptSecrets.deserializeStackOutputProperties(
+		ctx, apitype.ResourceV3{Outputs: outputs}, secretsProviders, secretsProv,
+	)
+}
 
-	dec, err := primeDecrypter(ctx, secretsManager, func(ctx context.Context, dec BatchDecrypter) error {
-		for _, prop := range outputs {
+func (mode secretReadMode) deserializeStackOutputProperties(
+	ctx context.Context,
+	res apitype.ResourceV3,
+	secretsProviders *apitype.SecretsProvidersV1,
+	secretsProv secrets.Provider,
+) (resource.PropertyMap, error) {
+	enqueue := func(ctx context.Context, dec BatchDecrypter) error {
+		for _, prop := range res.Outputs {
 			if err := enqueueCiphertexts(ctx, dec, prop); err != nil {
 				return err
 			}
 		}
 		return nil
-	})
+	}
+	_, dec, err := mode.prepareSecrets(ctx, secretsProviders, secretsProv, enqueue)
 	if err != nil {
 		return nil, err
 	}
-	return DeserializeProperties(outputs, dec)
+	return deserializeResourceOutputs(res, dec)
 }
 
 // DeserializeDeploymentV3 deserializes a typed DeploymentV3 into a `deploy.Snapshot`.
@@ -691,17 +606,18 @@ func DeserializeDeploymentV3(
 	deployment apitype.DeploymentV3,
 	secretsProv secrets.Provider,
 ) (*deploy.Snapshot, error) {
+	return decryptSecrets.deserializeDeployment(ctx, deployment, secretsProv)
+}
+
+func (mode secretReadMode) deserializeDeployment(
+	ctx context.Context, deployment apitype.DeploymentV3, secretsProv secrets.Provider,
+) (*deploy.Snapshot, error) {
 	tracer := otel.Tracer("pulumi-cli")
 	ctx, span := cmdutil.StartSpan(ctx, tracer, "stack.DeserializeDeploymentV3")
 	defer span.End()
 
 	// Unpack the versions.
 	manifest, err := deploy.DeserializeManifest(deployment.Manifest)
-	if err != nil {
-		return nil, err
-	}
-
-	secretsManager, err := initializeSecretsManager(ctx, deployment.SecretsProviders, secretsProv)
 	if err != nil {
 		return nil, err
 	}
@@ -722,7 +638,7 @@ func DeserializeDeploymentV3(
 		}
 		return enqueueCiphertexts(ctx, dec, res.ReplacementTrigger)
 	}
-	dec, err := primeDecrypter(ctx, secretsManager, func(ctx context.Context, dec BatchDecrypter) error {
+	enqueue := func(ctx context.Context, dec BatchDecrypter) error {
 		for _, res := range deployment.Resources {
 			if err := enqueueResource(ctx, dec, res); err != nil {
 				return err
@@ -734,7 +650,8 @@ func DeserializeDeploymentV3(
 			}
 		}
 		return nil
-	})
+	}
+	secretsManager, dec, err := mode.prepareSecrets(ctx, deployment.SecretsProviders, secretsProv, enqueue)
 	if err != nil {
 		return nil, err
 	}
@@ -776,6 +693,23 @@ func DeserializeDeploymentV3(
 	return deploy.NewSnapshot(
 		*manifest, secretsManager, resources, ops, metadata, snippets, deployment.Extensions,
 	), nil
+}
+
+func (mode secretReadMode) prepareSecrets(
+	ctx context.Context,
+	providerState *apitype.SecretsProvidersV1,
+	provider secrets.Provider,
+	enqueue func(context.Context, BatchDecrypter) error,
+) (secrets.Manager, config.Decrypter, error) {
+	if mode == redactSecrets {
+		return nil, unknownSecrets, nil
+	}
+	manager, err := initializeSecretsManager(ctx, providerState, provider)
+	if err != nil {
+		return nil, nil, err
+	}
+	dec, err := primeDecrypter(ctx, manager, enqueue)
+	return manager, dec, err
 }
 
 // initializeSecretsManager initializes the secrets manager for a deployment.
@@ -1061,7 +995,7 @@ func DeserializeResource(res apitype.ResourceV3, dec config.Decrypter) (*pkgreso
 	if err != nil {
 		return nil, err
 	}
-	outputs, err := DeserializeProperties(res.Outputs, dec)
+	outputs, err := deserializeResourceOutputs(res, dec)
 	if err != nil {
 		return nil, err
 	}
@@ -1126,6 +1060,21 @@ func DeserializeResource(res apitype.ResourceV3, dec config.Decrypter) (*pkgreso
 			SnippetID:               res.SnippetID,
 		}.Make(),
 		nil
+}
+
+func deserializeResourceOutputs(res apitype.ResourceV3, dec config.Decrypter) (resource.PropertyMap, error) {
+	outputs, err := DeserializeProperties(res.Outputs, dec)
+	if err != nil {
+		return nil, err
+	}
+	if _, redacted := dec.(unknownSecretsDecrypter); redacted {
+		for _, key := range res.AdditionalSecretOutputs {
+			if _, ok := outputs[key]; ok {
+				outputs[key] = unknownSecretProperty()
+			}
+		}
+	}
+	return outputs, nil
 }
 
 // DeserializeOperation hydrates a pending resource/operation pair.
@@ -1220,22 +1169,9 @@ var errMalformedSecret = errors.New(
 	"malformed secret value: exactly one of `ciphertext` or `plaintext` must be supplied",
 )
 
-func secretFromMap(obj map[string]any) (*apitype.SecretV1, error) {
-	payload := func(field string) (string, bool) {
-		value, ok := obj[field].(string)
-		// Normal property decoding turns the serialized computed marker into a non-string value.
-		if !ok || value == computedValuePlaceholder {
-			return "", false
-		}
-		return value, true
-	}
-	ciphertext, cipherOK := payload("ciphertext")
-	plaintext, plainOK := payload("plaintext")
-	if cipherOK == plainOK {
-		return nil, errMalformedSecret
-	}
-	return &apitype.SecretV1{Sig: resource.SecretSig, Plaintext: plaintext, Ciphertext: ciphertext}, nil
-}
+type unknownSecretsDecrypter struct{ config.Decrypter }
+
+var unknownSecrets = unknownSecretsDecrypter{config.NewErrorCrypter("secret decryption is disabled")}
 
 func validateSecret(secret *apitype.SecretV1) error {
 	if secret == nil || (secret.Plaintext == "") == (secret.Ciphertext == "") {
@@ -1248,11 +1184,11 @@ func validateSecret(secret *apitype.SecretV1) error {
 func deserializeSecret(
 	ctx context.Context, secret *apitype.SecretV1, dec config.Decrypter,
 ) (resource.PropertyValue, error) {
-	prop := resource.MakeSecret(resource.NewNullProperty())
-	propSecret := prop.SecretValue()
-
 	if err := validateSecret(secret); err != nil {
 		return resource.PropertyValue{}, err
+	}
+	if _, redacted := dec.(unknownSecretsDecrypter); redacted {
+		return unknownSecretProperty(), nil
 	}
 
 	plaintext := secret.Plaintext
@@ -1271,9 +1207,11 @@ func deserializeSecret(
 	if err != nil {
 		return resource.PropertyValue{}, err
 	}
-	propSecret.Element = propertyValue
+	return resource.MakeSecret(propertyValue), nil
+}
 
-	return prop, nil
+func unknownSecretProperty() resource.PropertyValue {
+	return resource.MakeSecret(resource.MakeComputed(resource.NewProperty("")))
 }
 
 // DeserializePropertyValue deserializes a single deploy property into a resource property value.
@@ -1326,11 +1264,16 @@ func DeserializePropertyValue(v any, dec config.Decrypter,
 					contract.Assertf(isarchive, "resource with archive signature is not an archive")
 					return resource.NewProperty(archive), nil
 				case resource.SecretSig:
-					secret, err := secretFromMap(objmap)
-					if err != nil {
-						return resource.PropertyValue{}, err
+					ciphertext, cipherOK := objmap["ciphertext"].(string)
+					plaintext, plainOK := objmap["plaintext"].(string)
+					if cipherOK == plainOK {
+						return resource.PropertyValue{}, errMalformedSecret
 					}
-					return deserializeSecret(ctx, secret, dec)
+					return deserializeSecret(ctx, &apitype.SecretV1{
+						Sig:        resource.SecretSig,
+						Plaintext:  plaintext,
+						Ciphertext: ciphertext,
+					}, dec)
 				case resource.ResourceReferenceSig:
 					var packageVersion string
 					if packageVersionV, ok := objmap["packageVersion"]; ok {

@@ -553,7 +553,6 @@ func NewPreviewCmd() *cobra.Command {
 					return fmt.Errorf("getting stack configuration: %w", err)
 				}
 				encrypter, decrypter = crypter, crypter
-				meta = metadata.GetLanguageRuntimeMetadata(ctx, root, proj)
 			} else {
 				var err error
 				s, err = cmdStack.RequireStack(
@@ -679,13 +678,15 @@ func NewPreviewCmd() *cobra.Command {
 				importFilePromise = buildImportFile(ctx, events, sm.Encrypter())
 			}
 
-			start := time.Now()
-			metadata, err := meta.Result(ctx)
-			slog.InfoContext(ctx, "Waiting for language runtime metadata", "duration", time.Since(start))
-			if err != nil {
-				slog.InfoContext(ctx, "Could not retrieve language runtime metadata", "err", err)
-			} else {
-				maps.Copy(m.Environment, metadata)
+			if meta != nil {
+				start := time.Now()
+				metadata, err := meta.Result(ctx)
+				slog.InfoContext(ctx, "Waiting for language runtime metadata", "duration", time.Since(start))
+				if err != nil {
+					slog.InfoContext(ctx, "Could not retrieve language runtime metadata", "err", err)
+				} else {
+					maps.Copy(m.Environment, metadata)
+				}
 			}
 
 			plan, changes, res := backend.PreviewStack(ctx, s, backend.UpdateOperation{
@@ -783,8 +784,7 @@ func NewPreviewCmd() *cobra.Command {
 		"[PREVIEW] Save the operations proposed by the preview to a plan file at the given path")
 	cmd.PersistentFlags().BoolVar(
 		&noDecrypt, "no-decrypt", false,
-		"Preview a local Node.js stack on a DIY backend with secrets treated as unknown "+
-			"(requires the matching fork language host and the fork @pulumi/pulumi project dependency)")
+		"Preview a local Node.js stack on a DIY backend without decrypting secrets; omit scalar secret config")
 	cmd.Flags().BoolVarP(
 		&showSecrets, "show-secrets", "", false,
 		"Show secrets in plaintext in the CLI output,"+

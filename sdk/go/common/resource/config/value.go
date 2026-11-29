@@ -210,13 +210,6 @@ func (c Value) ToObject() (any, error) {
 	return obj.marshalObjectValue(true, false), nil
 }
 
-const (
-	// PreviewNoDecryptCapability is the language host capability and Run option for secret-blind previews.
-	PreviewNoDecryptCapability = "pulumiPreviewNoDecrypt"
-	// PreviewNoDecryptProtocolVersion identifies the supported unknown secret transport.
-	PreviewNoDecryptProtocolVersion = "1"
-)
-
 // ToObjectWithUnknownSecrets returns the configuration shape with secret leaves replaced by property.Computed.
 func (c Value) ToObjectWithUnknownSecrets() (any, error) {
 	obj, err := c.unmarshalObject()

@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Run the no-decrypt CLI regression with a built CLI, Node host, and fork SDK."""
+"""Run the no-decrypt CLI regression with a built CLI, Node host, and published SDK."""
 
 import gzip
 import json
@@ -26,48 +26,67 @@ import tempfile
 
 PROGRAM = """
 const assert = require("node:assert/strict");
-if (process.env.PROGRAM_CANARY) {
-    require("node:fs").writeFileSync(process.env.PROGRAM_CANARY, "executed");
-}
 const pulumi = require("@pulumi/pulumi");
+
+function secretDuringUpdate(read) {
+    if (pulumi.runtime.isDryRun()) {
+        return pulumi.secret(pulumi.output(pulumi.unknown));
+    }
+    return pulumi.secret(pulumi.output(read()));
+}
+
+function stackOutput(ref, name) {
+    const projected = ref.outputs[name];
+    const secret = ref.secretOutputNames.apply(names => names.includes(name));
+    return new pulumi.Output(
+        projected.resources(), projected.promise(true), projected.isKnown, secret.promise(), projected.allResources(),
+    );
+}
+
+// SDK 3.187.0 discards ComponentResource arguments for local components.
+class ProtectedComponent extends pulumi.Resource {
+    constructor(message) {
+        super("local:example:Protected", "protected", false, { message }, { protect: true });
+    }
+}
 
 if (pulumi.getStack() === "source") {
     exports.public = "cross-stack-public";
     exports.private = pulumi.secret("synthetic-state-plaintext");
 } else {
     if (!process.env.OMIT_PROTECTED) {
-        new pulumi.ComponentResource(
-            "local:example:Protected", "protected", { message: process.env.PUBLIC_MESSAGE || "before" },
-            { protect: true },
-        );
+        new ProtectedComponent(process.env.PUBLIC_MESSAGE || "before");
     }
     const config = new pulumi.Config();
     const mixed = config.requireObject("mixed");
-    const state = new pulumi.StackReference("organization/fixture/source");
-    const bool = config.requireSecretBoolean("bool");
-    if (process.env.EXPECT_MISSING_OUTPUT) {
-        exports.missing = state.requireOutput("missing");
-    }
-    const publicOutput = state.requireOutput("public");
-    const privateOutput = state.requireOutput("private");
+    const reference = process.env.MISSING_REFERENCE ? "missing" : "source";
+    const state = new pulumi.StackReference("organization/fixture/" + reference);
+    const bool = secretDuringUpdate(() => config.requireSecret("bool"));
+    const publicOutput = stackOutput(state, "public");
+    const privateOutput = stackOutput(state, "private");
     exports.validated = (async () => {
         const redacted = process.env.EXPECT_REDACTED === "true";
+        const dryRun = pulumi.runtime.isDryRun();
         assert.equal(mixed.values[0], "v2:public-literal");
         assert.equal(config.require("defaulted"), "project-default");
+        assert.equal(Object.hasOwn(pulumi.runtime.allConfig(), "fixture:bool"), !redacted);
         assert.equal(await publicOutput.promise(), "cross-stack-public");
         assert.equal(await publicOutput.isSecret, false);
-        for (const value of [bool, privateOutput]) {
+        assert.equal(await stackOutput(state, "missing").promise(), undefined);
+        for (const [value, known] of [[bool, !dryRun], [privateOutput, !redacted]]) {
             assert.equal(await value.isSecret, true);
-            assert.equal(await value.isKnown, !redacted);
+            assert.equal(await value.isKnown, known);
             let applied = false;
             await value.apply(() => { applied = true; }).promise();
-            assert.equal(applied, !redacted);
+            assert.equal(applied, known);
         }
         if (redacted) {
             assert.ok(pulumi.isUnknown(mixed.values[1]));
         } else {
             assert.equal(mixed.values[1], "synthetic-config-plaintext");
-            assert.equal(await bool.promise(), true);
+            if (!dryRun) {
+                assert.equal(await bool.promise(), "true");
+            }
             assert.equal(await privateOutput.promise(), "synthetic-state-plaintext");
         }
         return true;
@@ -134,7 +153,7 @@ def test(cli_dir, sdk):
             PULUMI_SKIP_UPDATE_CHECK="true",
             PULUMI_ENABLE_STREAMING_JSON_PREVIEW="true",
         )
-        fixture_flags = ["EXPECT_REDACTED", "EXPECT_MISSING_OUTPUT", "PROGRAM_CANARY", "PUBLIC_MESSAGE", "OMIT_PROTECTED"]
+        fixture_flags = ["EXPECT_REDACTED", "MISSING_REFERENCE", "PUBLIC_MESSAGE", "OMIT_PROTECTED"]
         for fixture_flag in fixture_flags:
             env.pop(fixture_flag, None)
 
@@ -163,32 +182,11 @@ def test(cli_dir, sdk):
         run("config", "set", "mixed.values[0]", "v2:public-literal", "--path", "--plaintext")
         run("config", "set", "mixed.values[1]", "synthetic-config-plaintext", "--path", "--secret")
         run("up", "--stack", "target", "--yes", "--skip-preview")
-        run("preview", "--stack", "target", "--json",
-            extra_env={"PULUMI_NODEJS_PREVIEW_NO_DECRYPT": "1"})
+        run("preview", "--stack", "target", "--json")
 
         project_file.write_text(PROJECT + "options:\n  refresh: always\n", encoding="utf-8")
         unreadable = {"PULUMI_CONFIG_PASSPHRASE": "wrong fixture passphrase", "EXPECT_REDACTED": "true"}
         run("preview", "--stack", "target", "--refresh=false", expected="passphrase", extra_env=unreadable)
-        # Use a separate resolver target so the built fork SDK is never modified.
-        unmarked_sdk = root / "unmarked-sdk"
-        unmarked_sdk.mkdir()
-        for member in sdk.iterdir():
-            if member.name != "package.json":
-                (unmarked_sdk / member.name).symlink_to(member, target_is_directory=member.is_dir())
-        manifest_path = unmarked_sdk / "package.json"
-        manifest = json.loads((sdk / "package.json").read_bytes())
-        del manifest["pulumi"]["previewNoDecrypt"]
-        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-        sdk_link = package / "pulumi"
-        sdk_link.unlink()
-        sdk_link.symlink_to(unmarked_sdk, target_is_directory=True)
-        canary = root / "program-executed"
-        run("preview", "--no-decrypt", "--refresh=false", expected="requires the fork @pulumi/pulumi",
-            extra_env=unreadable | {"PROGRAM_CANARY": str(canary)})
-        assert not canary.exists()
-        sdk_link.unlink()
-        sdk_link.symlink_to(sdk, target_is_directory=True)
-
         log_dir = home / "logs"
         before_logs = set(log_dir.glob("*.log"))
         before = inventory(root, log_dir)
@@ -202,9 +200,8 @@ def test(cli_dir, sdk):
         run("preview", "--no-decrypt", expected="cannot be used with refresh", extra_env=unreadable)
         run("preview", "--no-decrypt", "--refresh", expected="cannot be used with refresh", extra_env=unreadable)
         run("preview", "--no-decrypt", "--save-plan", "plan.json", expected="--save-plan", extra_env=unreadable)
-        run("preview", "--no-decrypt", "--refresh=false",
-            expected="Required output 'missing' does not exist on stack 'organization/fixture/source'",
-            extra_env=unreadable | {"EXPECT_MISSING_OUTPUT": "true"})
+        run("preview", "--no-decrypt", "--refresh=false", expected='unknown stack "organization/fixture/missing"',
+            extra_env=unreadable | {"MISSING_REFERENCE": "true"})
         result = run("preview", "--no-decrypt", "--refresh=false", "--json",
                      extra_env=unreadable | {"PUBLIC_MESSAGE": "after"})
 

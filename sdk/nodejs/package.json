@@ -67,8 +67,7 @@
         }
     },
     "pulumi": {
-        "comment": "Do not remove. Marks this as as a deployment-time-only package",
-        "previewNoDecrypt": "1"
+        "comment": "Do not remove. Marks this as as a deployment-time-only package"
     },
     "engines": {
         "node": ">=22"

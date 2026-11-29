@@ -1663,7 +1663,7 @@ func TestDeserializeRedactedDeploymentDoesNotMutateInput(t *testing.T) {
 			Inputs: inputs,
 		}},
 	}
-	snap, err := DeserializeRedactedDeploymentV3(t.Context(), deployment)
+	snap, err := redactSecrets.deserializeDeployment(t.Context(), deployment, nil)
 	require.NoError(t, err)
 	nested := snap.Resources[0].Inputs["nested"].ArrayValue()
 	assert.True(t, nested[0].SecretValue().Element.IsComputed())
@@ -1705,15 +1705,13 @@ func TestRedactedSecretEnvelopeValidation(t *testing.T) {
 			if props, ok := tt.wire.(map[string]any); ok {
 				props[resource.SigKey] = resource.SecretSig
 			}
-			wire, err := redactProperty(tt.wire)
+			redacted, err := DeserializePropertyValue(tt.wire, unknownSecrets)
 			if !tt.valid {
 				require.ErrorIs(t, err, errMalformedSecret)
 				_, err = DeserializePropertyValue(tt.wire, config.NopDecrypter)
 				require.ErrorIs(t, err, errMalformedSecret)
 				return
 			}
-			require.NoError(t, err)
-			redacted, err := DeserializePropertyValue(wire, config.NewErrorCrypter("unexpected decrypt"))
 			require.NoError(t, err)
 			assert.True(t, redacted.SecretValue().Element.IsComputed())
 			ordinary, err := DeserializePropertyValue(tt.wire, config.NopDecrypter)
@@ -1722,9 +1720,7 @@ func TestRedactedSecretEnvelopeValidation(t *testing.T) {
 		})
 	}
 	// A redacted read validates structure without parsing inline payload contents.
-	wire, err := redactProperty(&apitype.SecretV1{Plaintext: "not valid JSON"})
-	require.NoError(t, err)
-	redacted, err := DeserializePropertyValue(wire, config.NewErrorCrypter("unexpected decrypt"))
+	redacted, err := DeserializePropertyValue(&apitype.SecretV1{Plaintext: "not valid JSON"}, unknownSecrets)
 	require.NoError(t, err)
 	assert.True(t, redacted.SecretValue().Element.IsComputed())
 }
@@ -1750,7 +1746,7 @@ func TestRedactedDeploymentPropagatesMalformedSecrets(t *testing.T) {
 				URN: resource.DefaultRootStackURN("dev", "project"), Type: resource.RootStackType,
 			}}}
 			tt.set(&deployment)
-			_, err := DeserializeRedactedDeploymentV3(t.Context(), deployment)
+			_, err := redactSecrets.deserializeDeployment(t.Context(), deployment, nil)
 			require.ErrorIs(t, err, errMalformedSecret)
 		})
 	}

@@ -123,10 +123,6 @@ func (o LoadOption) SetCurrent() bool {
 func RequireStack(ctx context.Context, sink diag.Sink, ws pkgWorkspace.Context, lm cmdBackend.LoginManager,
 	stackName string, lopt LoadOption, opts display.Options, configFile string,
 ) (backend.Stack, error) {
-	if stackName == "" {
-		return requireCurrentStack(ctx, sink, ws, lm, lopt, opts, configFile)
-	}
-
 	// Try to read the current project
 	project, root, err := ws.ReadProject("")
 	if err != nil && !errors.Is(err, workspace.ErrProjectNotFound) {
@@ -138,17 +134,15 @@ func RequireStack(ctx context.Context, sink diag.Sink, ws pkgWorkspace.Context, 
 		return nil, err
 	}
 
-	stackRef, err := b.ParseStackReference(stackName)
-	if err != nil {
-		return nil, err
-	}
-
-	stack, err := b.GetStack(ctx, stackRef)
+	stack, stackRef, err := lookupStack(ctx, ws, b, stackName)
 	if err != nil {
 		return nil, err
 	}
 	if stack != nil {
 		return stack, nil
+	}
+	if stackName == "" {
+		return ChooseStack(ctx, sink, ws, b, lopt, opts, configFile)
 	}
 
 	// No stack was found.  If we're in a terminal, prompt to create one.
@@ -179,16 +173,7 @@ func RequireDIYPreviewStack(
 	if err != nil {
 		return nil, err
 	}
-	var s backend.Stack
-	if name == "" {
-		s, err = state.CurrentStack(ctx, ws, b)
-	} else {
-		var ref backend.StackReference
-		ref, err = b.ParseStackReference(name)
-		if err == nil {
-			s, err = b.GetStack(ctx, ref)
-		}
-	}
+	s, _, err := lookupStack(ctx, ws, b, name)
 	if err != nil {
 		return nil, err
 	}
@@ -201,30 +186,19 @@ func RequireDIYPreviewStack(
 	return s, nil
 }
 
-func requireCurrentStack(
-	ctx context.Context, sink diag.Sink, ws pkgWorkspace.Context,
-	lm cmdBackend.LoginManager, lopt LoadOption, opts display.Options, configFile string,
-) (backend.Stack, error) {
-	// Try to read the current project
-	project, _, err := ws.ReadProject("")
-	if err != nil && !errors.Is(err, workspace.ErrProjectNotFound) {
-		return nil, err
+func lookupStack(
+	ctx context.Context, ws pkgWorkspace.Context, b backend.Backend, name string,
+) (backend.Stack, backend.StackReference, error) {
+	if name == "" {
+		s, err := state.CurrentStack(ctx, ws, b)
+		return s, nil, err
 	}
-
-	// Search for the current stack.
-	b, err := cmdBackend.CurrentBackend(ctx, ws, lm, project, opts)
+	ref, err := b.ParseStackReference(name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	stack, err := state.CurrentStack(ctx, ws, b)
-	if err != nil {
-		return nil, err
-	} else if stack != nil {
-		return stack, nil
-	}
-
-	// If no current stack exists, and we are interactive, prompt to select or create one.
-	return ChooseStack(ctx, sink, ws, b, lopt, opts, configFile)
+	s, err := b.GetStack(ctx, ref)
+	return s, ref, err
 }
 
 // ChooseStack will prompt the user to choose amongst the full set of stacks in the given backend.  If offerNew is

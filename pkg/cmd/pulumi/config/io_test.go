@@ -1076,7 +1076,7 @@ config:
 	legacy := config.MustMakeKey("project", "legacy")
 	mixed := config.MustMakeKey("project", "mixed")
 	assert.ElementsMatch(t, []config.Key{legacy, mixed}, cfg.Config.SecureKeys())
-	assert.Equal(t, "\x00pulumi:no-decrypt:v1\x00", configValues[legacy])
+	assert.NotContains(t, configValues, legacy)
 	assert.JSONEq(t, `{"siblings":["v2:public-literal",{"__pulumiUnknown":true},{"enabled":true}]}`, configValues[mixed])
 	providerConfig, err := target.GetPackageConfig("project")
 	require.NoError(t, err)

@@ -205,21 +205,22 @@ func DeserializeCheckpoint(
 	secretsProvider secrets.Provider,
 	chkpoint *apitype.CheckpointV3,
 ) (*deploy.Snapshot, error) {
-	contract.Requiref(chkpoint != nil, "chkpoint", "must not be nil")
-	if chkpoint.Latest != nil {
-		return DeserializeDeploymentV3(ctx, *chkpoint.Latest, secretsProvider)
-	}
-
-	return nil, nil
+	return decryptSecrets.deserializeCheckpoint(ctx, secretsProvider, chkpoint)
 }
 
 // DeserializeRedactedCheckpoint deserializes a checkpoint with unknown secret values.
 func DeserializeRedactedCheckpoint(ctx context.Context, checkpoint *apitype.CheckpointV3) (*deploy.Snapshot, error) {
+	return redactSecrets.deserializeCheckpoint(ctx, nil, checkpoint)
+}
+
+func (mode secretReadMode) deserializeCheckpoint(
+	ctx context.Context, secretsProvider secrets.Provider, checkpoint *apitype.CheckpointV3,
+) (*deploy.Snapshot, error) {
 	contract.Requiref(checkpoint != nil, "checkpoint", "must not be nil")
 	if checkpoint.Latest == nil {
 		return nil, nil
 	}
-	return DeserializeRedactedDeploymentV3(ctx, *checkpoint.Latest)
+	return mode.deserializeDeployment(ctx, *checkpoint.Latest, secretsProvider)
 }
 
 // GetRootStackResource returns the root stack resource from a given snapshot, or nil if not found.
