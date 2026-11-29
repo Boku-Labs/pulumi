@@ -15,6 +15,9 @@
 package deploy
 
 import (
+	"encoding/json"
+	"fmt"
+
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/config"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
@@ -28,6 +31,39 @@ type Target struct {
 	Decrypter    config.Decrypter  // decrypter for secret configuration values.
 	Snapshot     *Snapshot         // the last snapshot deployed to the target.
 	Tags         map[string]string // tags for the current stack.
+	// PreviewNoDecrypt exposes unknown values for secret configuration during a dry run.
+	PreviewNoDecrypt bool
+}
+
+// ProgramConfig returns the string-encoded configuration supplied to plugins.
+func (t *Target) ProgramConfig() (map[config.Key]string, error) {
+	if !t.PreviewNoDecrypt {
+		return t.Config.Decrypt(t.Decrypter)
+	}
+	result := make(map[config.Key]string, len(t.Config))
+	for key, value := range t.Config {
+		if !value.Secure() {
+			text, err := value.Value(t.Decrypter)
+			if err != nil {
+				return nil, err
+			}
+			result[key] = text
+			continue
+		}
+		if !value.Object() {
+			continue
+		}
+		obj, err := value.ToObjectWithUnknownSecrets(map[string]bool{"__pulumiUnknown": true})
+		if err != nil {
+			return nil, fmt.Errorf("reading secure configuration key %q", key)
+		}
+		encoded, err := json.Marshal(obj)
+		if err != nil {
+			return nil, fmt.Errorf("encoding secure configuration key %q", key)
+		}
+		result[key] = string(encoded)
+	}
+	return result, nil
 }
 
 const (
@@ -55,17 +91,21 @@ func (t *Target) GetPackageConfig(pkg tokens.Package) (property.Map, error) {
 			continue
 		}
 
-		v, err := c.Value(t.Decrypter)
-		if err != nil {
-			return property.Map{}, err
+		var value property.Value
+		if t.PreviewNoDecrypt && c.Secure() {
+			value = property.New(property.Computed).WithSecret(true)
+		} else {
+			text, err := c.Value(t.Decrypter)
+			if err != nil {
+				return property.Map{}, err
+			}
+			value = property.New(text).WithSecret(c.Secure())
 		}
-
-		propertyValue := property.New(v).WithSecret(c.Secure())
 		if isDynamicProvider(pkg) {
 			// For dynamic providers, we want to maintain the namespace.
-			result[k.String()] = propertyValue
+			result[k.String()] = value
 		} else {
-			result[k.Name()] = propertyValue
+			result[k.Name()] = value
 		}
 	}
 	return property.NewMap(result), nil

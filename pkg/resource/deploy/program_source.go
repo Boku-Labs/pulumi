@@ -54,8 +54,8 @@ type programSource struct {
 }
 
 func (src *programSource) run(resourceMonitorTarget string) *promise.Promise[struct{}] {
-	// Decrypt the configuration.
-	config, err := src.runinfo.Target.Config.Decrypt(src.runinfo.Target.Decrypter)
+	// Prepare configuration for the language runtime.
+	config, err := src.runinfo.Target.ProgramConfig()
 	if err != nil {
 		return promise.Errorf[struct{}]("failed to decrypt config: %w", err)
 	}

@@ -15,6 +15,7 @@
 package operations
 
 import (
+	"strings"
 	"testing"
 
 	pkgresource "github.com/pulumi/pulumi/pkg/v3/resource"
@@ -27,6 +28,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	sdkconfig "github.com/pulumi/pulumi/sdk/v3/go/common/resource/config"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/workspace"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -827,4 +829,31 @@ func TestBuildImportFile_regress_24056(t *testing.T) {
 	// And each alias must resolve to the correct parent URN in the name table.
 	assert.Equal(t, parentA.URN, importFile.NameTable[parentAliasA])
 	assert.Equal(t, parentB.URN, importFile.NameTable[parentAliasB])
+}
+
+func TestPreviewNoDecryptRefresh(t *testing.T) {
+	t.Parallel()
+	project := &workspace.Project{Options: &workspace.ProjectOptions{Refresh: "always"}}
+	require.ErrorContains(t, validateNoDecryptRefresh(project, ""), "cannot be used with refresh")
+	require.ErrorContains(t, validateNoDecryptRefresh(project, "true"), "cannot be used with refresh")
+	require.ErrorContains(t, validateNoDecryptRefresh(project, "invalid"), "unable to determine")
+	require.NoError(t, validateNoDecryptRefresh(project, "false"))
+}
+
+func TestPreviewNoDecryptIncompatibleFlags(t *testing.T) {
+	t.Parallel()
+	for _, flag := range []string{
+		"--save-plan=plan.json", "--show-secrets", "--import-file=import.json", "--config=key=value",
+		"--override-env=source=target", "--ignore-protect",
+	} {
+		t.Run(flag, func(t *testing.T) {
+			t.Parallel()
+			cmd := NewPreviewCmd()
+			cmd.SilenceErrors = true
+			cmd.SilenceUsage = true
+			cmd.SetArgs([]string{"--no-decrypt", flag})
+			name, _, _ := strings.Cut(flag, "=")
+			require.ErrorContains(t, cmd.ExecuteContext(t.Context()), name)
+		})
+	}
 }

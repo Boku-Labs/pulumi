@@ -119,7 +119,8 @@ type diyBackend struct {
 
 	lockID string
 
-	compression encoding.Compression
+	compression      encoding.Compression
+	previewNoDecrypt bool
 
 	Env env.Env
 
@@ -220,7 +221,13 @@ func New(ctx context.Context, d diag.Sink, originalURL string, project *workspac
 	return newDIYBackend(ctx, d, originalURL, project, nil)
 }
 
+// NewPreviewBackend opens an existing DIY store for a preview with unknown secret values.
+func NewPreviewBackend(ctx context.Context, d diag.Sink, url string, project *workspace.Project) (Backend, error) {
+	return newDIYBackend(ctx, d, url, project, &diyBackendOptions{PreviewNoDecrypt: true})
+}
+
 type diyBackendOptions struct {
+	PreviewNoDecrypt bool
 	// Env specifies how to get environment variables.
 	//
 	// Defaults to env.Global
@@ -255,6 +262,13 @@ func newDIYBackend(
 	p, err := url.Parse(u)
 	if err != nil {
 		return nil, err
+	}
+
+	if opts.PreviewNoDecrypt && p.Scheme == "file" {
+		query := p.Query()
+		query.Del("create_dir")
+		p.RawQuery = query.Encode()
+		u = p.String()
 	}
 
 	blobmux := blob.DefaultURLMux()
@@ -309,7 +323,7 @@ func newDIYBackend(
 		return nil, err
 	}
 
-	wbucket := &wrappedBucket{bucket: bucket}
+	wbucket := &wrappedBucket{bucket: bucket, readOnly: opts.PreviewNoDecrypt}
 
 	// Prevent accidental use of the unwrapped bucket.
 	//
@@ -317,20 +331,21 @@ func newDIYBackend(
 	bucket = nil
 
 	backend := &diyBackend{
-		d:           d,
-		originalURL: originalURL,
-		url:         u,
-		bucket:      wbucket,
-		lockID:      lockID.String(),
-		compression: compression,
-		Env:         opts.Env,
+		d:                d,
+		originalURL:      originalURL,
+		url:              u,
+		bucket:           wbucket,
+		lockID:           lockID.String(),
+		compression:      compression,
+		previewNoDecrypt: opts.PreviewNoDecrypt,
+		Env:              opts.Env,
 	}
 	backend.currentProject.Store(project)
 
 	// Read the Pulumi state metadata
 	// and ensure that it is compatible with this version of the CLI.
 	// The version in the metadata file informs which store we use.
-	meta, err := ensurePulumiMeta(ctx, wbucket, opts.Env)
+	meta, err := ensurePulumiMeta(ctx, wbucket, opts.PreviewNoDecrypt)
 	if err != nil {
 		return nil, err
 	}
@@ -360,7 +375,7 @@ func newDIYBackend(
 				"by this version of the Pulumi CLI", meta.Version)
 	}
 
-	// If we're not in project mode and the user hasn't disabled the warning, error that legacy mode is is no longer
+	// If we're not in project mode, error that legacy mode is no longer
 	// supported.
 	if !projectMode {
 		return nil, errors.New(`
@@ -373,8 +388,7 @@ See https://github.com/pulumi/pulumi/issues/19566.
 ================================================================================`)
 	}
 
-	// If we've disabled the warning, we're done.
-	if opts.Env.GetBool(env.DIYBackendNoLegacyWarning) {
+	if opts.PreviewNoDecrypt || opts.Env.GetBool(env.DIYBackendNoLegacyWarning) {
 		return backend, nil
 	}
 	// Otherwise, warn about any old stack files.
@@ -1310,6 +1324,9 @@ func (b *diyBackend) apply(
 	op backend.UpdateOperation, opts backend.ApplierOptions,
 	events chan<- engine.Event,
 ) (*deploy.Plan, sdkDisplay.ResourceChanges, *deploy.Snapshot, error) {
+	if b.previewNoDecrypt && kind != apitype.PreviewUpdate {
+		return nil, nil, nil, errors.New("this DIY backend is open for --no-decrypt preview only")
+	}
 	resetKeepRunning := nosleep.KeepRunning()
 	defer resetKeepRunning()
 	stackRef := stack.Ref()

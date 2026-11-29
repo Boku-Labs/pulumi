@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/pulumi/pulumi/sdk/v3/go/common/env"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gocloud.dev/blob/fileblob"
@@ -83,7 +82,7 @@ func TestEnsurePulumiMeta(t *testing.T) {
 				require.NoError(t, b.WriteAll(ctx, name, []byte(body), nil))
 			}
 
-			state, err := ensurePulumiMeta(ctx, b, env.NewEnv(env.MapStore{}))
+			state, err := ensurePulumiMeta(ctx, b, false)
 			require.NoError(t, err)
 			assert.Equal(t, &tt.want, state)
 		})
@@ -123,7 +122,7 @@ func TestEnsurePulumiMeta_corruption(t *testing.T) {
 			ctx := t.Context()
 			require.NoError(t, b.WriteAll(ctx, ".pulumi/meta.yaml", []byte(tt.give), nil))
 
-			_, err := ensurePulumiMeta(t.Context(), b, env.NewEnv(nil))
+			_, err := ensurePulumiMeta(t.Context(), b, false)
 			assert.ErrorContains(t, err, tt.wantErr)
 		})
 	}
@@ -155,7 +154,7 @@ func TestMeta_roundTrip(t *testing.T) {
 			ctx := t.Context()
 			require.NoError(t, tt.give.WriteTo(ctx, b))
 
-			got, err := ensurePulumiMeta(ctx, b, env.NewEnv(nil))
+			got, err := ensurePulumiMeta(ctx, b, false)
 			require.NoError(t, err)
 			assert.Equal(t, &tt.give, got)
 		})

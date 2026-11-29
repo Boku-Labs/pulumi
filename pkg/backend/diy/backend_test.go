@@ -1491,6 +1491,8 @@ func TestCreateStack_WritesInitialState(t *testing.T) {
 
 //nolint:paralleltest // mutates global state
 func TestDisableIntegrityChecking(t *testing.T) {
+	original := backend.DisableIntegrityChecking
+	defer func() { backend.DisableIntegrityChecking = original }()
 	stateDir := t.TempDir()
 	ctx := t.Context()
 	b, err := New(ctx, diagtest.LogSink(t), "file://"+filepath.ToSlash(stateDir), &workspace.Project{Name: "testproj"})

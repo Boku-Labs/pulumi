@@ -1650,3 +1650,104 @@ func TestSerializeResourceReportsByteString(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, encoded)
 }
+
+func TestDeserializeRedactedDeploymentDoesNotMutateInput(t *testing.T) {
+	t.Parallel()
+	ct := &apitype.SecretV1{Sig: resource.SecretSig, Ciphertext: "v1:typed-ciphertext"}
+	pt := map[string]any{resource.SigKey: resource.SecretSig, "plaintext": `"inline-plaintext"`}
+	inputs := map[string]any{"nested": []any{ct, pt, "public"}}
+	deployment := apitype.DeploymentV3{
+		SecretsProviders: &apitype.SecretsProvidersV1{Type: "unavailable"},
+		Resources: []apitype.ResourceV3{{
+			URN: resource.DefaultRootStackURN("dev", "project"), Type: resource.RootStackType,
+			Inputs: inputs,
+		}},
+	}
+	snap, err := redactSecrets.deserializeDeployment(t.Context(), deployment, nil)
+	require.NoError(t, err)
+	nested := snap.Resources[0].Inputs["nested"].ArrayValue()
+	assert.True(t, nested[0].SecretValue().Element.IsComputed())
+	assert.True(t, nested[1].SecretValue().Element.IsComputed())
+	assert.Equal(t, "public", nested[2].StringValue())
+	assert.Equal(t, "v1:typed-ciphertext", ct.Ciphertext)
+	assert.Equal(t, `"inline-plaintext"`, pt["plaintext"])
+	require.NotNil(t, deployment.SecretsProviders)
+	assert.Same(t, ct, inputs["nested"].([]any)[0])
+}
+
+func TestRedactedSecretEnvelopeValidation(t *testing.T) {
+	t.Parallel()
+
+	const secret = `"secret-sentinel"`
+	tests := []struct {
+		name  string
+		wire  any
+		valid bool
+	}{
+		{"ciphertext", map[string]any{"ciphertext": secret}, true},
+		{"plaintext", map[string]any{"plaintext": secret}, true},
+		{"non-string field", map[string]any{"plaintext": secret, "ciphertext": false}, true},
+		{"computed field", map[string]any{"plaintext": secret, "ciphertext": computedValuePlaceholder}, true},
+		{"computed only", map[string]any{"ciphertext": computedValuePlaceholder}, false},
+		{"empty", map[string]any{"ciphertext": ""}, false},
+		{"missing", map[string]any{}, false},
+		{"wrong type", map[string]any{"plaintext": false}, false},
+		{"both", map[string]any{"plaintext": secret, "ciphertext": secret}, false},
+		{"extra empty string", map[string]any{"plaintext": secret, "ciphertext": ""}, false},
+		{"typed plaintext", &apitype.SecretV1{Plaintext: secret}, true},
+		{"typed ciphertext", &apitype.SecretV1{Ciphertext: secret}, true},
+		{"typed missing", &apitype.SecretV1{}, false},
+		{"typed both", &apitype.SecretV1{Plaintext: secret, Ciphertext: secret}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if props, ok := tt.wire.(map[string]any); ok {
+				props[resource.SigKey] = resource.SecretSig
+			}
+			redacted, err := DeserializePropertyValue(tt.wire, unknownSecrets)
+			if !tt.valid {
+				require.ErrorIs(t, err, errMalformedSecret)
+				_, err = DeserializePropertyValue(tt.wire, config.NopDecrypter)
+				require.ErrorIs(t, err, errMalformedSecret)
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, redacted.SecretValue().Element.IsComputed())
+			ordinary, err := DeserializePropertyValue(tt.wire, config.NopDecrypter)
+			require.NoError(t, err)
+			assert.Equal(t, "secret-sentinel", ordinary.SecretValue().Element.StringValue())
+		})
+	}
+	// A redacted read validates structure without parsing inline payload contents.
+	redacted, err := DeserializePropertyValue(&apitype.SecretV1{Plaintext: "not valid JSON"}, unknownSecrets)
+	require.NoError(t, err)
+	assert.True(t, redacted.SecretValue().Element.IsComputed())
+}
+
+func TestRedactedDeploymentPropagatesMalformedSecrets(t *testing.T) {
+	t.Parallel()
+	malformed := &apitype.SecretV1{Ciphertext: "ciphertext-sentinel", Plaintext: "plaintext-sentinel"}
+	tests := []struct {
+		name string
+		set  func(*apitype.DeploymentV3)
+	}{
+		{"input", func(d *apitype.DeploymentV3) { d.Resources[0].Inputs = map[string]any{"nested": []any{malformed}} }},
+		{"output", func(d *apitype.DeploymentV3) { d.Resources[0].Outputs = map[string]any{"secret": malformed} }},
+		{"replacement trigger", func(d *apitype.DeploymentV3) { d.Resources[0].ReplacementTrigger = malformed }},
+		{"pending operation", func(d *apitype.DeploymentV3) {
+			d.PendingOperations = []apitype.OperationV2{{Resource: apitype.ResourceV3{ReplacementTrigger: malformed}}}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			deployment := apitype.DeploymentV3{Resources: []apitype.ResourceV3{{
+				URN: resource.DefaultRootStackURN("dev", "project"), Type: resource.RootStackType,
+			}}}
+			tt.set(&deployment)
+			_, err := redactSecrets.deserializeDeployment(t.Context(), deployment, nil)
+			require.ErrorIs(t, err, errMalformedSecret)
+		})
+	}
+}

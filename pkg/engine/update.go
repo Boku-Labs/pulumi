@@ -1167,8 +1167,8 @@ func newUpdateSource(ctx context.Context,
 	// Step 2: Load policy packs and plugins.
 	//
 
-	// Decrypt the configuration.
-	config, err := target.Config.Decrypt(target.Decrypter)
+	// Prepare configuration for plugins.
+	config, err := target.ProgramConfig()
 	if err != nil {
 		return nil, err
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/config"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/util/contract"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/workspace"
+	"github.com/pulumi/pulumi/sdk/v3/go/property"
 )
 
 func formatMissingKeys(missingKeys []string) string {
@@ -68,15 +69,17 @@ func validateStackConfigValues(
 	project *workspace.Project,
 	stackConfig config.Map,
 	dec config.Decrypter,
+	unknownSecrets bool,
 ) error {
 	if dec == nil {
 		return nil
 	}
 
-	// Batch decrypt all stack config values once to warm the cache.
-	_, err := stackConfig.Decrypt(dec)
-	if err != nil {
-		return err
+	if !unknownSecrets {
+		// Batch decrypt all stack config values once to warm the cache.
+		if _, err := stackConfig.Decrypt(dec); err != nil {
+			return err
+		}
 	}
 
 	keys := make([]string, 0, len(project.Config))
@@ -99,6 +102,16 @@ func validateStackConfigValues(
 		}
 
 		if projectConfigType.IsExplicitlyTyped() {
+			if unknownSecrets && stackValue.Secure() {
+				content, err := stackValue.ToObjectWithUnknownSecrets(property.Computed)
+				if err != nil {
+					return fmt.Errorf("reading secure configuration key %q", key)
+				}
+				if !validateConfigValueWithUnknowns(*projectConfigType.Type, projectConfigType.Items, content) {
+					return configTypeError(stackName, projectConfigKey, projectConfigType)
+				}
+				continue
+			}
 			// We need to use stackValue.Value(dec) here to account for nested values.
 			// We cannot get these from the decrypted config map as it does not handle nested values.
 			// Uses the cached decrypted value from the batch decrypt above.
@@ -143,17 +156,39 @@ func validateStackConfigValue(
 	}
 
 	if !workspace.ValidateConfigValue(*projectConfigType.Type, projectConfigType.Items, content) {
-		typeName := workspace.InferFullTypeName(*projectConfigType.Type, projectConfigType.Items)
-		validationError := fmt.Errorf(
-			"Stack '%v' with configuration key '%v' must be of type '%v'",
-			stackName,
-			projectConfigKey,
-			typeName)
-
-		return validationError
+		return configTypeError(stackName, projectConfigKey, projectConfigType)
 	}
 
 	return nil
+}
+
+func configTypeError(stackName, key string, typ workspace.ProjectConfigType) error {
+	typeName := workspace.InferFullTypeName(*typ.Type, typ.Items)
+	return fmt.Errorf("Stack '%v' with configuration key '%v' must be of type '%v'", stackName, key, typeName)
+}
+
+func validateConfigValueWithUnknowns(typ string, items *workspace.ProjectConfigItemsType, value any) bool {
+	switch v := value.(type) {
+	case []any:
+		if typ != "array" || items == nil {
+			return false
+		}
+		for _, item := range v {
+			if !validateConfigValueWithUnknowns(items.Type, items.Items, item) {
+				return false
+			}
+		}
+		return true
+	case int64:
+		value = float64(v)
+	case uint64:
+		value = float64(v)
+	default:
+		if v == property.Computed {
+			return true
+		}
+	}
+	return workspace.ValidateConfigValue(typ, items, value)
 }
 
 func parseConfigKey(projectName, key string) (config.Key, error) {
@@ -260,7 +295,7 @@ func mergeConfig(
 	stackConfig config.Map,
 	encrypter config.Encrypter,
 	decrypter config.Decrypter,
-	validate bool,
+	validate, unknownSecrets bool,
 ) error {
 	projectName := project.Name.String()
 
@@ -356,7 +391,7 @@ func mergeConfig(
 
 	// Validate stack level values against the config defined at the project level
 	if validate {
-		err := validateStackConfigValues(stackName, project, stackConfig, decrypter)
+		err := validateStackConfigValues(stackName, project, stackConfig, decrypter, unknownSecrets)
 		if err != nil {
 			return err
 		}
@@ -374,7 +409,7 @@ func ValidateStackConfigAndApplyProjectConfig(
 	encrypter config.Encrypter,
 	decrypter config.Decrypter,
 ) error {
-	return mergeConfig(ctx, stackName, project, stackEnv, stackConfig, encrypter, decrypter, true)
+	return mergeConfig(ctx, stackName, project, stackEnv, stackConfig, encrypter, decrypter, true, false)
 }
 
 // ApplyProjectConfig applies the project configuration onto the stack configuration without validating
@@ -394,5 +429,13 @@ func ApplyProjectConfig(
 	encrypter config.Encrypter,
 	decrypter config.Decrypter,
 ) error {
-	return mergeConfig(ctx, stackName, project, stackEnv, stackConfig, encrypter, decrypter, false)
+	return mergeConfig(ctx, stackName, project, stackEnv, stackConfig, encrypter, decrypter, false, false)
+}
+
+// ValidateRedactedStackConfigAndApplyProjectConfig applies project config and validates all known values.
+func ValidateRedactedStackConfigAndApplyProjectConfig(
+	ctx context.Context, stackName string, project *workspace.Project, stackConfig config.Map,
+	encrypter config.Encrypter, decrypter config.Decrypter,
+) error {
+	return mergeConfig(ctx, stackName, project, esc.Value{}, stackConfig, encrypter, decrypter, true, true)
 }

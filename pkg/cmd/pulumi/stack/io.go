@@ -138,12 +138,7 @@ func RequireStack(ctx context.Context, sink diag.Sink, ws pkgWorkspace.Context, 
 		return nil, err
 	}
 
-	stackRef, err := b.ParseStackReference(stackName)
-	if err != nil {
-		return nil, err
-	}
-
-	stack, err := b.GetStack(ctx, stackRef)
+	stack, stackRef, err := lookupNamedStack(ctx, b, stackName)
 	if err != nil {
 		return nil, err
 	}
@@ -195,6 +190,43 @@ func requireCurrentStack(
 
 	// If no current stack exists, and we are interactive, prompt to select or create one.
 	return ChooseStack(ctx, sink, ws, b, lopt, opts, configFile)
+}
+
+// RequireDIYPreviewStack requires an existing stack in the read-only preview backend.
+func RequireDIYPreviewStack(
+	ctx context.Context, ws pkgWorkspace.Context, lm cmdBackend.LoginManager, project *workspace.Project, name string,
+) (backend.Stack, error) {
+	b, err := cmdBackend.CurrentDIYPreviewBackend(ctx, ws, lm, project)
+	if err != nil {
+		return nil, err
+	}
+	var s backend.Stack
+	if name == "" {
+		s, err = state.CurrentStack(ctx, ws, b)
+	} else {
+		s, _, err = lookupNamedStack(ctx, b, name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if s == nil {
+		if name == "" {
+			return nil, errors.New("--no-decrypt requires an existing stack; select one with --stack")
+		}
+		return nil, backenderr.StackNotFoundError{StackName: name}
+	}
+	return s, nil
+}
+
+func lookupNamedStack(
+	ctx context.Context, b backend.Backend, name string,
+) (backend.Stack, backend.StackReference, error) {
+	ref, err := b.ParseStackReference(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	s, err := b.GetStack(ctx, ref)
+	return s, ref, err
 }
 
 // ChooseStack will prompt the user to choose amongst the full set of stacks in the given backend.  If offerNew is
