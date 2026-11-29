@@ -544,11 +544,15 @@ func NewPreviewCmd() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				var crypter sdkconfig.Crypter
-				cfg, crypter, err = config.GetRedactedStackConfiguration(ctx, cmdutil.Diag(), s, proj, configFile)
+				ps, err := cmdStack.LoadProjectStack(ctx, cmdutil.Diag(), proj, s, configFile)
 				if err != nil {
 					return fmt.Errorf("getting stack configuration: %w", err)
 				}
+				if ps.Environment != nil {
+					return errors.New("--no-decrypt cannot evaluate ESC environments")
+				}
+				crypter := sdkconfig.NewErrorCrypter("secure values are unavailable during --no-decrypt preview")
+				cfg = backend.StackConfiguration{Config: ps.Config, Decrypter: crypter}
 				encrypter, decrypter = crypter, crypter
 			} else {
 				var err error

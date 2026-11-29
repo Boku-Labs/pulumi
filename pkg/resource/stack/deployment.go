@@ -603,6 +603,11 @@ func DeserializeDeploymentV3(
 	return decryptSecrets.deserializeDeployment(ctx, deployment, secretsProv)
 }
 
+// DeserializeRedactedDeploymentV3 deserializes a deployment with unknown secret values.
+func DeserializeRedactedDeploymentV3(ctx context.Context, deployment apitype.DeploymentV3) (*deploy.Snapshot, error) {
+	return redactSecrets.deserializeDeployment(ctx, deployment, nil)
+}
+
 func (mode secretReadMode) deserializeDeployment(
 	ctx context.Context, deployment apitype.DeploymentV3, secretsProv secrets.Provider,
 ) (*deploy.Snapshot, error) {
@@ -645,9 +650,17 @@ func (mode secretReadMode) deserializeDeployment(
 		}
 		return nil
 	}
-	secretsManager, dec, err := mode.prepareSecrets(ctx, deployment.SecretsProviders, secretsProv, enqueue)
-	if err != nil {
-		return nil, err
+	var secretsManager secrets.Manager
+	var dec config.Decrypter = unknownSecrets
+	if mode == decryptSecrets {
+		secretsManager, err = initializeSecretsManager(ctx, deployment.SecretsProviders, secretsProv)
+		if err != nil {
+			return nil, err
+		}
+		dec, err = primeDecrypter(ctx, secretsManager, enqueue)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	resources := slice.Prealloc[*pkgresource.State](len(deployment.Resources))
@@ -687,23 +700,6 @@ func (mode secretReadMode) deserializeDeployment(
 	return deploy.NewSnapshot(
 		*manifest, secretsManager, resources, ops, metadata, snippets, deployment.Extensions,
 	), nil
-}
-
-func (mode secretReadMode) prepareSecrets(
-	ctx context.Context,
-	providerState *apitype.SecretsProvidersV1,
-	provider secrets.Provider,
-	enqueue func(context.Context, BatchDecrypter) error,
-) (secrets.Manager, config.Decrypter, error) {
-	if mode == redactSecrets {
-		return nil, unknownSecrets, nil
-	}
-	manager, err := initializeSecretsManager(ctx, providerState, provider)
-	if err != nil {
-		return nil, nil, err
-	}
-	dec, err := primeDecrypter(ctx, manager, enqueue)
-	return manager, dec, err
 }
 
 // initializeSecretsManager initializes the secrets manager for a deployment.
@@ -1167,19 +1163,12 @@ type unknownSecretsDecrypter struct{ config.Decrypter }
 
 var unknownSecrets = unknownSecretsDecrypter{config.NewErrorCrypter("secret decryption is disabled")}
 
-func validateSecret(secret *apitype.SecretV1) error {
-	if secret == nil || (secret.Plaintext == "") == (secret.Ciphertext == "") {
-		return errMalformedSecret
-	}
-	return nil
-}
-
 // deserializeSecret deserializes a secret value from its SecretV1 representation.
 func deserializeSecret(
 	ctx context.Context, secret *apitype.SecretV1, dec config.Decrypter,
 ) (resource.PropertyValue, error) {
-	if err := validateSecret(secret); err != nil {
-		return resource.PropertyValue{}, err
+	if secret == nil || (secret.Plaintext == "") == (secret.Ciphertext == "") {
+		return resource.PropertyValue{}, errMalformedSecret
 	}
 	if _, redacted := dec.(unknownSecretsDecrypter); redacted {
 		return unknownSecretProperty(), nil

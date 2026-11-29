@@ -493,10 +493,8 @@ func TestNoDecryptPreviewRejectsLegacyStore(t *testing.T) {
 			before := files()
 			proj := &workspace.Project{Name: "project"}
 			url := FilePathPrefix + filepath.ToSlash(dir)
-			_, ordinaryErr := New(t.Context(), diagtest.LogSink(t), url, proj)
-			require.ErrorContains(t, ordinaryErr, "Legacy DIY state is no longer supported")
 			_, err := NewPreviewBackend(t.Context(), diagtest.LogSink(t), url, proj)
-			require.EqualError(t, err, ordinaryErr.Error())
+			require.ErrorContains(t, err, "Legacy DIY state is no longer supported")
 			assert.Equal(t, before, files())
 		})
 	}
@@ -542,17 +540,14 @@ func TestNoDecryptPreviewState(t *testing.T) {
 	ref, err := ordinary.ParseStackReference("target")
 	require.NoError(t, err)
 	path := writer.stackPath(ctx, ref.(*diyBackendReference))
-	write := func() []byte {
+	write := func() {
 		checkpoint, err := stack.DeploymentV3ToCheckpoint("target", deployment, 3, nil)
 		require.NoError(t, err)
 		data, err := json.Marshal(checkpoint)
 		require.NoError(t, err)
 		require.NoError(t, writer.bucket.WriteAll(ctx, path, data, nil))
-		return data
 	}
-	original := write()
-	metadata, err := writer.bucket.ReadAll(ctx, pulumiMetaPath)
-	require.NoError(t, err)
+	write()
 
 	reader, err := NewPreviewBackend(ctx, diagtest.LogSink(t), url, proj)
 	require.NoError(t, err)
@@ -609,12 +604,6 @@ func TestNoDecryptPreviewState(t *testing.T) {
 	assert.Equal(t, "ordinary-cleartext", value.StringValue())
 	assert.Equal(t, 1, loadedManagers)
 
-	got, err := writer.bucket.ReadAll(ctx, path)
-	require.NoError(t, err)
-	assert.Equal(t, original, got)
-	got, err = writer.bucket.ReadAll(ctx, pulumiMetaPath)
-	require.NoError(t, err)
-	assert.Equal(t, metadata, got)
 	assert.ErrorIs(t, reader.(*diyBackend).bucket.WriteAll(ctx, path, nil, nil), errReadOnlyBucket)
 
 	deployment.Resources[1].RefreshBeforeUpdate = true

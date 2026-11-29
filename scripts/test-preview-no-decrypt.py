@@ -178,6 +178,8 @@ def test(cli_dir, sdk):
         project_file.write_text(PROJECT + "options:\n  refresh: always\n", encoding="utf-8")
         unreadable = {"PULUMI_CONFIG_PASSPHRASE": "wrong fixture passphrase", "EXPECT_REDACTED": "true"}
         run("preview", "--stack", "target", "--refresh=false", expected="passphrase", extra_env=unreadable)
+        esc_config = project / "imported-config.yaml"
+        esc_config.write_text("environment:\n  - fixture\n", encoding="utf-8")
         log_dir = home / "logs"
         before_logs = set(log_dir.glob("*.log"))
         before = inventory(root, log_dir)
@@ -190,7 +192,10 @@ def test(cli_dir, sdk):
 
         run("preview", "--no-decrypt", "--refresh=false", expected='unknown stack "organization/fixture/missing"',
             extra_env=unreadable | {"MISSING_REFERENCE": "true"})
+        run("preview", "--no-decrypt", "--refresh=false", "--config-file", str(esc_config),
+            expected="cannot evaluate ESC environments", extra_env=unreadable)
         result = run("preview", "--no-decrypt", "--refresh=false", "--config-path", "--run-program", "--json",
+                     "--config-file", str(project / "Pulumi.target.yaml"),
                      extra_env=unreadable | {"PUBLIC_MESSAGE": "after"})
 
         events = [json.loads(line) for line in result.stdout.splitlines()]

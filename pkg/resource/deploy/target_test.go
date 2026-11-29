@@ -96,3 +96,26 @@ func TestTarget(t *testing.T) {
 		})
 	})
 }
+
+func TestTargetNoDecryptConfig(t *testing.T) {
+	t.Parallel()
+	scalar, nested := config.MustMakeKey("test", "scalar"), config.MustMakeKey("test", "nested")
+	target := Target{
+		Config: config.Map{
+			scalar: config.NewSecureValue("v1:legacy-ciphertext"),
+			nested: config.NewSecureObjectValue(`["v2:public-literal",{"secure":"v2:wrapped:ciphertext"},true]`),
+		},
+		Decrypter:        config.NewErrorCrypter("unexpected decrypt"),
+		PreviewNoDecrypt: true,
+	}
+	program, err := target.ProgramConfig()
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []config.Key{scalar, nested}, target.Config.SecureKeys())
+	assert.NotContains(t, program, scalar)
+	assert.JSONEq(t, `["v2:public-literal",{"__pulumiUnknown":true},true]`, program[nested])
+	provider, err := target.GetPackageConfig("test")
+	require.NoError(t, err)
+	for _, key := range []config.Key{scalar, nested} {
+		assert.Equal(t, property.New(property.Computed).WithSecret(true), provider.Get(key.Name()))
+	}
+}

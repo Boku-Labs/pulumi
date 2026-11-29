@@ -155,7 +155,9 @@ func (b *diyBackend) getSnapshot(ctx context.Context,
 	// Materialize an actual snapshot object.
 	var snap *deploy.Snapshot
 	if b.previewNoDecrypt {
-		snap, err = stack.DeserializeRedactedCheckpoint(ctx, checkpoint)
+		if checkpoint.Latest != nil {
+			snap, err = stack.DeserializeRedactedDeploymentV3(ctx, *checkpoint.Latest)
+		}
 	} else {
 		snap, err = stack.DeserializeCheckpoint(ctx, secretsProvider, checkpoint)
 	}

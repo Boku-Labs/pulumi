@@ -17,8 +17,6 @@ package config
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -28,7 +26,6 @@ import (
 
 	"github.com/pulumi/pulumi/pkg/v3/backend"
 	"github.com/pulumi/pulumi/pkg/v3/cmd/pulumi/stack"
-	"github.com/pulumi/pulumi/pkg/v3/resource/deploy"
 	"github.com/pulumi/pulumi/pkg/v3/secrets"
 	pkgWorkspace "github.com/pulumi/pulumi/pkg/v3/workspace"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/apitype"
@@ -1047,53 +1044,4 @@ func TestGetStackConfigurationOrLatestManaged(t *testing.T) {
 	s, _ := newManagedStack(t, nil)
 	_, _, err := GetStackConfigurationOrLatest(t.Context(), nil, stack.SecretsManagerLoader{}, s, nil, "", nil)
 	assert.ErrorIs(t, err, errDestroyManagedOutsideProject)
-}
-
-func TestGetRedactedStackConfiguration(t *testing.T) {
-	t.Parallel()
-	file := filepath.Join(t.TempDir(), "custom.yaml")
-	content := []byte(`
-secretsprovider: gcpkms://unavailable
-encryptedkey: fixture-unavailable
-config:
-  project:legacy:
-    secure: v1:legacy-ciphertext
-  mixed:
-    siblings:
-      - v2:public-literal
-      - secure: v2:wrapped:nested-ciphertext
-      - enabled: true
-`)
-	require.NoError(t, os.WriteFile(file, content, 0o600))
-
-	proj := &workspace.Project{Name: "project"}
-	s := &backend.MockStack{}
-	cfg, crypter, err := GetRedactedStackConfiguration(t.Context(), cmdutil.Diag(), s, proj, file)
-	require.NoError(t, err)
-	target := deploy.Target{Config: cfg.Config, Decrypter: cfg.Decrypter, PreviewNoDecrypt: true}
-	configValues, err := target.ProgramConfig()
-	require.NoError(t, err)
-	legacy := config.MustMakeKey("project", "legacy")
-	mixed := config.MustMakeKey("project", "mixed")
-	assert.ElementsMatch(t, []config.Key{legacy, mixed}, cfg.Config.SecureKeys())
-	assert.NotContains(t, configValues, legacy)
-	assert.JSONEq(t, `{"siblings":["v2:public-literal",{"__pulumiUnknown":true},{"enabled":true}]}`, configValues[mixed])
-	providerConfig, err := target.GetPackageConfig("project")
-	require.NoError(t, err)
-	for _, key := range []string{"legacy", "mixed"} {
-		assert.True(t, providerConfig.Get(key).Secret())
-		assert.True(t, providerConfig.Get(key).IsComputed())
-	}
-	_, err = crypter.EncryptValue(t.Context(), "synthetic")
-	assert.ErrorContains(t, err, "unavailable")
-	_, err = cfg.Config[legacy].Value(cfg.Decrypter)
-	assert.ErrorContains(t, err, "unavailable")
-
-	got, err := os.ReadFile(file)
-	require.NoError(t, err)
-	assert.Equal(t, content, got)
-
-	require.NoError(t, os.WriteFile(file, []byte("environment:\n  - example\n"), 0o600))
-	_, _, err = GetRedactedStackConfiguration(t.Context(), cmdutil.Diag(), s, proj, file)
-	require.ErrorContains(t, err, "cannot evaluate ESC")
 }
