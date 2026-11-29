@@ -106,6 +106,19 @@ func ensurePulumiMeta(ctx context.Context, b Bucket, e env.Env) (*pulumiMeta, er
 	return meta, nil
 }
 
+func loadPulumiMeta(ctx context.Context, b Bucket, e env.Env, previewNoDecrypt bool) (*pulumiMeta, error) {
+	if !previewNoDecrypt {
+		return ensurePulumiMeta(ctx, b, e)
+	}
+	meta, err := readPulumiMeta(ctx, b)
+	if meta == nil && err == nil {
+		// Use the legacy version in memory so the backend applies its usual
+		// compatibility check without initializing the store.
+		meta = &pulumiMeta{Version: 0}
+	}
+	return meta, err
+}
+
 // readPulumiMeta loads the Pulumi state metadata from the bucket.
 // If the file does not exist, it returns nil and no error.
 func readPulumiMeta(ctx context.Context, b Bucket) (*pulumiMeta, error) {

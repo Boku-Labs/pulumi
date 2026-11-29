@@ -207,7 +207,23 @@ func (c Value) ToObject() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return obj.marshalObjectValue(true), nil
+	return obj.marshalObjectValue(true, false), nil
+}
+
+const (
+	// PreviewNoDecryptCapability is the language host capability and Run option for secret-blind previews.
+	PreviewNoDecryptCapability = "pulumiPreviewNoDecrypt"
+	// PreviewNoDecryptProtocolVersion identifies the supported unknown secret transport.
+	PreviewNoDecryptProtocolVersion = "1"
+)
+
+// ToObjectWithUnknownSecrets returns the configuration shape with secret leaves replaced by property.Computed.
+func (c Value) ToObjectWithUnknownSecrets() (any, error) {
+	obj, err := c.unmarshalObject()
+	if err != nil {
+		return nil, err
+	}
+	return obj.marshalObjectValue(true, true), nil
 }
 
 // ToCoercedObject returns the value as Map.Set stores it below the top level of a path: an untyped string that
@@ -217,7 +233,7 @@ func (c Value) ToCoercedObject() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return coerced.marshalObjectValue(false), nil
+	return coerced.marshalObjectValue(false, false), nil
 }
 
 func (c Value) MarshalJSON() ([]byte, error) {

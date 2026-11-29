@@ -16,6 +16,8 @@ package diy
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -25,9 +27,13 @@ import (
 	"gocloud.dev/blob"
 
 	"github.com/pulumi/pulumi/pkg/v3/backend"
+	"github.com/pulumi/pulumi/pkg/v3/resource/stack"
+	"github.com/pulumi/pulumi/pkg/v3/secrets"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/apitype"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/encoding"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/env"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/config"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/testing/diagtest"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/workspace"
 )
@@ -437,4 +443,205 @@ func mustMarshalCheckpoint(t *testing.T, chk *apitype.CheckpointV3) []byte {
 	b, err := encoding.JSON.Marshal(chk)
 	require.NoError(t, err)
 	return b
+}
+
+func TestNoDecryptPreviewEmptyStore(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	proj := &workspace.Project{Name: "project"}
+	url := FilePathPrefix + filepath.ToSlash(dir)
+	_, err := NewPreviewBackend(t.Context(), diagtest.LogSink(t), url, proj)
+	require.ErrorContains(t, err, "Legacy DIY state is no longer supported")
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Empty(t, entries)
+
+	missingPath := filepath.Join(dir, "missing-backend")
+	_, err = NewPreviewBackend(t.Context(), diagtest.LogSink(t),
+		FilePathPrefix+filepath.ToSlash(missingPath)+"?create_dir=true", proj)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	assert.NoDirExists(t, missingPath)
+}
+
+func TestNoDecryptPreviewRejectsLegacyStore(t *testing.T) {
+	t.Parallel()
+	for _, metadata := range []string{"absent", "version-0"} {
+		t.Run(metadata, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			path := filepath.Join(dir, ".pulumi", "stacks", "legacy.json")
+			require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+			require.NoError(t, os.WriteFile(path, []byte(`{"version":3,"checkpoint":{"stack":"legacy"}}`), 0o600))
+			if metadata == "version-0" {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, pulumiMetaPath), []byte("version: 0\n"), 0o600))
+			}
+			files := func() map[string][]byte {
+				result := map[string][]byte{}
+				require.NoError(t, filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+					if err != nil {
+						return err
+					}
+					if entry.IsDir() {
+						result[path] = nil
+						return nil
+					}
+					result[path], err = os.ReadFile(path)
+					return err
+				}))
+				return result
+			}
+			before := files()
+			proj := &workspace.Project{Name: "project"}
+			url := FilePathPrefix + filepath.ToSlash(dir)
+			_, ordinaryErr := New(t.Context(), diagtest.LogSink(t), url, proj)
+			require.ErrorContains(t, ordinaryErr, "Legacy DIY state is no longer supported")
+			_, err := NewPreviewBackend(t.Context(), diagtest.LogSink(t), url, proj)
+			require.EqualError(t, err, ordinaryErr.Error())
+			assert.Equal(t, before, files())
+		})
+	}
+}
+
+func TestNoDecryptPreviewState(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	proj := &workspace.Project{Name: "project"}
+	dir := t.TempDir()
+	url := FilePathPrefix + filepath.ToSlash(dir)
+	ordinary, err := New(ctx, diagtest.LogSink(t), url, proj)
+	require.NoError(t, err)
+	writer := ordinary.(*diyBackend)
+
+	encrypted := &apitype.SecretV1{Sig: resource.SecretSig, Ciphertext: "v2:wrapped:state-ciphertext"}
+	inline := &apitype.SecretV1{Sig: resource.SecretSig, Plaintext: `"inline-state-plaintext"`}
+	root := apitype.ResourceV3{
+		Type: resource.RootStackType,
+		URN:  resource.DefaultRootStackURN("target", "project"),
+		Outputs: map[string]any{
+			"public":   "v2:public",
+			"nested":   []any{inline, map[string]any{"public": true, "secret": encrypted}},
+			"unmarked": "unmarked-state-plaintext",
+		},
+		AdditionalSecretOutputs: []resource.PropertyKey{"unmarked"},
+	}
+	child := apitype.ResourceV3{
+		Type:               "pkg:index:Component",
+		URN:                resource.NewURN("target", "project", resource.RootStackType, "pkg:index:Component", "child"),
+		Parent:             root.URN,
+		Inputs:             map[string]any{"secret": encrypted},
+		Protect:            true,
+		ReplacementTrigger: inline,
+	}
+	pending := child
+	pending.URN = resource.NewURN("target", "project", resource.RootStackType, "pkg:index:Component", "pending")
+	deployment := &apitype.DeploymentV3{
+		Resources:         []apitype.ResourceV3{root, child},
+		PendingOperations: []apitype.OperationV2{{Type: apitype.OperationTypeCreating, Resource: pending}},
+		SecretsProviders:  &apitype.SecretsProvidersV1{Type: "spy", State: json.RawMessage(`{}`)},
+	}
+	ref, err := ordinary.ParseStackReference("target")
+	require.NoError(t, err)
+	path := writer.stackPath(ctx, ref.(*diyBackendReference))
+	write := func() []byte {
+		checkpoint, err := stack.DeploymentV3ToCheckpoint("target", deployment, 3, nil)
+		require.NoError(t, err)
+		data, err := json.Marshal(checkpoint)
+		require.NoError(t, err)
+		require.NoError(t, writer.bucket.WriteAll(ctx, path, data, nil))
+		return data
+	}
+	original := write()
+	metadata, err := writer.bucket.ReadAll(ctx, pulumiMetaPath)
+	require.NoError(t, err)
+
+	reader, err := NewPreviewBackend(ctx, diagtest.LogSink(t), url, proj)
+	require.NoError(t, err)
+	ref, err = reader.ParseStackReference("target")
+	require.NoError(t, err)
+	target, err := reader.GetStack(ctx, ref)
+	require.NoError(t, err)
+	require.NotNil(t, target)
+	loadedManagers := 0
+	provider := (&secrets.MockProvider{}).Add("spy", func(json.RawMessage) (secrets.Manager, error) {
+		loadedManagers++
+		return &secrets.MockSecretsManager{
+			DecrypterF: func() config.Decrypter {
+				return &secrets.MockDecrypter{DecryptValueF: func(string) string { return `"ordinary-cleartext"` }}
+			},
+		}, nil
+	})
+	snapshot, err := target.Snapshot(ctx, provider)
+	require.NoError(t, err)
+	require.Len(t, snapshot.Resources, 2)
+	assert.Nil(t, snapshot.SecretsManager)
+	assert.True(t, snapshot.Resources[1].Protect)
+	assert.Equal(t, root.URN, snapshot.Resources[1].Parent)
+	assert.True(t, snapshot.Resources[1].Inputs["secret"].SecretValue().Element.IsComputed())
+	assert.True(t, snapshot.Resources[1].ReplacementTrigger.Secret())
+	assert.True(t, snapshot.Resources[1].ReplacementTrigger.HasComputed())
+	require.Len(t, snapshot.PendingOperations, 1)
+	assert.True(t, snapshot.PendingOperations[0].Resource.Inputs["secret"].SecretValue().Element.IsComputed())
+
+	client := backend.NewBackendClient(reader, provider)
+	outputs, err := client.GetStackOutputs(ctx, "organization/project/target", nil)
+	require.NoError(t, err)
+	assert.Equal(t, "v2:public", outputs.Get("public").AsString())
+	assert.True(t, outputs.Get("unmarked").Secret())
+	assert.True(t, outputs.Get("unmarked").HasComputed())
+	nested := outputs.Get("nested").AsArray()
+	assert.True(t, nested.Get(0).HasSecrets())
+	assert.True(t, nested.Get(0).HasComputed())
+	assert.True(t, nested.Get(1).AsMap().Get("public").AsBool())
+	assert.True(t, nested.Get(1).AsMap().Get("secret").HasComputed())
+	resourceOutputs, err := client.GetStackResourceOutputs(ctx, "organization/project/target")
+	require.NoError(t, err)
+	assert.True(t, resourceOutputs.Get(string(root.URN)).AsMap().Get("outputs").AsMap().Get("unmarked").HasComputed())
+	assert.Zero(t, loadedManagers)
+
+	ordinaryRef, err := ordinary.ParseStackReference("target")
+	require.NoError(t, err)
+	ordinaryTarget, err := ordinary.GetStack(ctx, ordinaryRef)
+	require.NoError(t, err)
+	ordinarySnapshot, err := ordinaryTarget.Snapshot(ctx, provider)
+	require.NoError(t, err)
+	value := ordinarySnapshot.Resources[1].Inputs["secret"].SecretValue().Element
+	assert.Equal(t, "ordinary-cleartext", value.StringValue())
+	assert.Equal(t, 1, loadedManagers)
+
+	got, err := writer.bucket.ReadAll(ctx, path)
+	require.NoError(t, err)
+	assert.Equal(t, original, got)
+	got, err = writer.bucket.ReadAll(ctx, pulumiMetaPath)
+	require.NoError(t, err)
+	assert.Equal(t, metadata, got)
+	assert.ErrorIs(t, reader.(*diyBackend).bucket.WriteAll(ctx, path, nil, nil), errReadOnlyBucket)
+
+	deployment.Resources[1].RefreshBeforeUpdate = true
+	write()
+	_, err = reader.(*diyBackend).getTarget(ctx, provider, ref.(*diyBackendReference), nil, nil)
+	require.ErrorContains(t, err, "RefreshBeforeUpdate")
+	deployment.Resources[1].RefreshBeforeUpdate = false
+	deployment.Manifest.Magic = "invalid"
+	write()
+	_, err = reader.(*diyBackend).getSnapshot(ctx, provider, ref.(*diyBackendReference))
+	require.ErrorContains(t, err, "snapshot integrity failure")
+
+	deployment.Manifest.Magic = ""
+	deployment.Resources[0].Outputs["unmarked"] = map[string]any{
+		"nested": []any{map[string]any{
+			resource.SigKey: resource.SecretSig,
+			"ciphertext":    "malformed-ciphertext-sentinel",
+			"plaintext":     "malformed-plaintext-sentinel",
+		}},
+	}
+	write()
+	const malformed = "malformed secret value: exactly one of `ciphertext` or `plaintext` must be supplied"
+	_, err = reader.(*diyBackend).getSnapshot(ctx, provider, ref.(*diyBackendReference))
+	require.EqualError(t, err, malformed)
+	_, err = client.GetStackOutputs(ctx, "organization/project/target", func(error) error {
+		t.Error("malformed state should not invoke the decryption error handler")
+		return nil
+	})
+	require.EqualError(t, err, malformed)
+	assert.Equal(t, 1, loadedManagers)
 }

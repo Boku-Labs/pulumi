@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { all, Input, Output, output } from "./output";
+import { all, Input, isUnknown, Output, output, unknown } from "./output";
 import { CustomResource, CustomResourceOptions } from "./resource";
 
 /**
@@ -78,13 +78,15 @@ export class StackReference extends CustomResource {
         // Note that this is subtly different from "apply" here. A default "apply" will set the secret bit if any
         // of the inputs are a secret, and this.outputs is always a secret if it contains any secrets. We do this dance
         // so we can ensure that the Output we return is not needlessly tainted as a secret.
-        const value = all([output(name), this.outputs]).apply(([n, os]) => os[n]);
+        const value = applyWithUnknowns(all([output(name), this.outputs]), ([n, os]) =>
+            isUnknown(n) || isUnknown(os) ? unknown : os[n],
+        );
 
         // 'value' is an Output produced by our own `.apply` implementation.  So it's safe to
         // `.allResources!` on it.
         return new Output(
             value.resources(),
-            value.promise(),
+            value.promise(/* withUnknowns */ true),
             value.isKnown,
             isSecretOutputName(this, output(name)),
             value.allResources!(),
@@ -99,15 +101,18 @@ export class StackReference extends CustomResource {
      *  The name of the stack output to fetch.
      */
     public requireOutput(name: Input<string>): Output<any> {
-        const value = all([output(this.name), output(name), this.outputs]).apply(([stackname, n, os]) => {
-            if (!os.hasOwnProperty(n)) {
+        const value = applyWithUnknowns(all([output(this.name), output(name), this.outputs]), ([stackname, n, os]) => {
+            if (isUnknown(stackname) || isUnknown(n) || isUnknown(os)) {
+                return unknown;
+            }
+            if (!Object.prototype.hasOwnProperty.call(os, n)) {
                 throw new Error(`Required output '${n}' does not exist on stack '${stackname}'.`);
             }
             return os[n];
         });
         return new Output(
             value.resources(),
-            value.promise(),
+            value.promise(/* withUnknowns */ true),
             value.isKnown,
             isSecretOutputName(this, output(name)),
             value.allResources!(),
@@ -207,6 +212,12 @@ export interface StackReferenceOutputDetails {
      * This is `null` if the value is not a secret or it does not exist.
      */
     readonly secretValue?: any;
+}
+
+// all() returns our own Output implementation, whose internal apply accepts partial values.
+function applyWithUnknowns<T, U>(value: Output<T>, project: (value: T) => U): Output<U> {
+    const internal = value as Output<T> & { apply(callback: (value: T) => U, runWithUnknowns: boolean): Output<U> };
+    return internal.apply(project, true);
 }
 
 async function isSecretOutputName(sr: StackReference, name: Input<string>): Promise<boolean> {

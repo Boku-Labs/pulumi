@@ -1,0 +1,4 @@
+component: cli
+kind: feat
+body: Add `pulumi preview --no-decrypt` for local Node.js previews using DIY backends
+time: 2026-11-29T00:00:00Z

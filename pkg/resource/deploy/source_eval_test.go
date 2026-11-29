@@ -4134,3 +4134,23 @@ func TestConfigLogValue(t *testing.T) {
 	require.Equal(t, "[secret]", redacted[resource.PropertyKey(secretKey.String())].StringValue())
 	require.Equal(t, "us-west-2", redacted[resource.PropertyKey(plainKey.String())].StringValue())
 }
+
+func TestNoDecryptProgramRejectsOldLanguageHost(t *testing.T) {
+	t.Parallel()
+	ctx, err := newTestPluginContext(t, func(plugin.RunInfo, *deploytest.ResourceMonitor) error {
+		t.Error("program ran with a language host that did not advertise no-decrypt")
+		return nil
+	})
+	require.NoError(t, err)
+	dir := t.TempDir()
+	info := &EvalRunInfo{
+		Proj:        &workspace.Project{Name: "project", Runtime: workspace.NewProjectRuntimeInfo("nodejs", nil)},
+		Pwd:         dir,
+		Program:     ".",
+		ProjectRoot: dir,
+		Target:      &Target{PreviewNoDecrypt: true},
+	}
+	program := NewProgramSource(ctx, info, EvalSourceOptions{DryRun: true}, nil)
+	_, err = program("unused").Result(t.Context())
+	require.ErrorContains(t, err, "requires the matching fork Node.js language host")
+}

@@ -15,7 +15,14 @@
 import { RunError } from "./errors";
 import { getProject as metadataGetProject } from "./metadata";
 import { Output } from "./output";
-import { allConfig, getConfig as runtimeGetConfig } from "./runtime/config";
+import { allConfig, getConfig as runtimeGetConfig, isConfigSecret } from "./runtime/config";
+import { isDryRun } from "./runtime/settings";
+
+const redactedScalar = "\x00pulumi:no-decrypt:v1\x00";
+
+function isNoDecryptPreview(): boolean {
+    return process.env.PULUMI_NODEJS_PREVIEW_NO_DECRYPT === "1" && isDryRun();
+}
 
 function makeSecret<T>(value: T): Output<T> {
     const output = require("./output");
@@ -79,6 +86,22 @@ export class Config {
         this.name = name;
     }
 
+    private getUnknownSecret<T>(key: string, rootOnly = false): Output<T> | undefined {
+        if (!isNoDecryptPreview()) {
+            return undefined;
+        }
+        const fullKey = this.fullKey(key);
+        if (!isConfigSecret(fullKey)) {
+            return undefined;
+        }
+        const value = getConfig(fullKey);
+        if (value === undefined || (rootOnly && value !== redactedScalar)) {
+            return undefined;
+        }
+        const { unknown } = require("./output");
+        return makeSecret<T>(unknown);
+    }
+
     /**
      * get loads an optional configuration value by its key, or undefined if it doesn't exist.
      *
@@ -90,11 +113,17 @@ export class Config {
         opts?: StringConfigOptions<K>,
         use?: (...args: any[]) => any,
         insteadOf?: (...args: any[]) => any,
+        allowPartialObject = false,
     ): K | undefined {
         const fullKey = this.fullKey(key);
         const v: string | undefined = getConfig(fullKey);
         if (v === undefined) {
             return undefined;
+        }
+        if (isNoDecryptPreview() && isConfigSecret(fullKey) && (!allowPartialObject || v === redactedScalar)) {
+            throw new RunError(
+                `Configuration '${fullKey}' is unknown during --no-decrypt preview; use a secret getter.`,
+            );
         }
         // TODO[pulumi/pulumi#7127]: Re-enable the warning.
         // Temporarily disabling the new warning.
@@ -144,6 +173,10 @@ export class Config {
      * @param opts An options bag to constrain legal values.
      */
     public getSecret<K extends string = string>(key: string, opts?: StringConfigOptions<K>): Output<K> | undefined {
+        const redacted = this.getUnknownSecret<K>(key);
+        if (redacted) {
+            return redacted;
+        }
         const v = this.getImpl(key, opts);
         if (v === undefined) {
             return undefined;
@@ -186,6 +219,10 @@ export class Config {
      * @param key The key to lookup.
      */
     public getSecretBoolean(key: string): Output<boolean> | undefined {
+        const redacted = this.getUnknownSecret<boolean>(key);
+        if (redacted) {
+            return redacted;
+        }
         const v = this.getBooleanImpl(key);
         if (v === undefined) {
             return undefined;
@@ -238,6 +275,10 @@ export class Config {
      * @param opts An options bag to constrain legal values.
      */
     public getSecretNumber(key: string, opts?: NumberConfigOptions): Output<number> | undefined {
+        const redacted = this.getUnknownSecret<number>(key);
+        if (redacted) {
+            return redacted;
+        }
         const v = this.getNumberImpl(key, opts);
         if (v === undefined) {
             return undefined;
@@ -251,7 +292,7 @@ export class Config {
         use?: (...args: any[]) => any,
         insteadOf?: (...args: any[]) => any,
     ): T | undefined {
-        const v: string | undefined = this.getImpl(key, undefined, use, insteadOf);
+        const v: string | undefined = this.getImpl(key, undefined, use, insteadOf, true /* allowPartialObject */);
         if (v === undefined) {
             return undefined;
         }
@@ -280,6 +321,10 @@ export class Config {
      * @param key The key to lookup.
      */
     public getSecretObject<T>(key: string): Output<T> | undefined {
+        const redacted = this.getUnknownSecret<T>(key, true /* rootOnly */);
+        if (redacted) {
+            return redacted;
+        }
         const v = this.getObjectImpl<T>(key);
 
         if (v === undefined) {
@@ -321,7 +366,7 @@ export class Config {
      * @param opts An options bag to constrain legal values.
      */
     public requireSecret<K extends string = string>(key: string, opts?: StringConfigOptions<K>): Output<K> {
-        return makeSecret(this.requireImpl(key, true, opts));
+        return this.getUnknownSecret<K>(key) ?? makeSecret(this.requireImpl(key, true, opts));
     }
 
     private requireBooleanImpl(
@@ -354,7 +399,7 @@ export class Config {
      * @param key The key to lookup.
      */
     public requireSecretBoolean(key: string): Output<boolean> {
-        return makeSecret(this.requireBooleanImpl(key, true));
+        return this.getUnknownSecret<boolean>(key) ?? makeSecret(this.requireBooleanImpl(key, true));
     }
 
     private requireNumberImpl(
@@ -390,7 +435,7 @@ export class Config {
      * @param opts An options bag to constrain legal values.
      */
     public requireSecretNumber(key: string, opts?: NumberConfigOptions): Output<number> {
-        return makeSecret(this.requireNumberImpl(key, true, opts));
+        return this.getUnknownSecret<number>(key) ?? makeSecret(this.requireNumberImpl(key, true, opts));
     }
 
     private requireObjectImpl<T>(
@@ -424,7 +469,7 @@ export class Config {
      * @param key The key to lookup.
      */
     public requireSecretObject<T>(key: string): Output<T> {
-        return makeSecret(this.requireObjectImpl<T>(key, true));
+        return this.getUnknownSecret<T>(key, true /* rootOnly */) ?? makeSecret(this.requireObjectImpl<T>(key, true));
     }
 
     /**

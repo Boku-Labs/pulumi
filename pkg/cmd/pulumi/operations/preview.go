@@ -46,6 +46,7 @@ import (
 	"github.com/pulumi/pulumi/pkg/v3/resource/deploy/providers"
 	"github.com/pulumi/pulumi/pkg/v3/resource/plugin"
 	"github.com/pulumi/pulumi/pkg/v3/resource/stack"
+	"github.com/pulumi/pulumi/pkg/v3/secrets"
 	pkgWorkspace "github.com/pulumi/pulumi/pkg/v3/workspace"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/apitype"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/diag"
@@ -302,6 +303,20 @@ func buildImportFile(
 	})
 }
 
+func validateNoDecryptRefresh(proj *workspace.Project, refresh string, runProgram bool) error {
+	refreshOption, err := GetRefreshOption(proj, refresh)
+	if err != nil {
+		return err
+	}
+	if refreshOption {
+		return errors.New("--no-decrypt cannot be used with refresh; set --refresh=false to disable automatic refresh")
+	}
+	if runProgram {
+		return errors.New("--no-decrypt cannot be used with --run-program")
+	}
+	return nil
+}
+
 func NewPreviewCmd() *cobra.Command {
 	var debug bool
 	var expectNop bool
@@ -318,6 +333,7 @@ func NewPreviewCmd() *cobra.Command {
 	var planFilePath string
 	var importFilePath string
 	var showSecrets bool
+	var noDecrypt bool
 	var showURNs bool
 
 	// Flags for remote operations.
@@ -378,6 +394,25 @@ func NewPreviewCmd() *cobra.Command {
 			ctx := cmd.Context()
 			ws := pkgWorkspace.Instance
 
+			if noDecrypt {
+				switch {
+				case remoteArgs.Remote:
+					return errors.New("--no-decrypt cannot be used with --remote")
+				case planFilePath != "":
+					return errors.New("--no-decrypt cannot be used with --save-plan")
+				case showSecrets:
+					return errors.New("--no-decrypt cannot be used with --show-secrets")
+				case importFilePath != "":
+					return errors.New("--no-decrypt cannot be used with --import-file")
+				case len(configArray) != 0 || configPath:
+					return errors.New("--no-decrypt cannot be used with --config or --config-path")
+				case len(envOverrides) != 0:
+					return errors.New("--no-decrypt cannot be used with --override-env")
+				case ignoreProtect:
+					return errors.New("--no-decrypt cannot be used with --ignore-protect")
+				}
+			}
+
 			var proj *workspace.Project
 			var root string
 			var meta *promise.Promise[map[string]string]
@@ -392,7 +427,16 @@ func NewPreviewCmd() *cobra.Command {
 					return err
 				}
 
-				meta = metadata.GetLanguageRuntimeMetadata(ctx, root, proj)
+				if noDecrypt {
+					if proj.Runtime.Name() != "nodejs" {
+						return errors.New("--no-decrypt requires the Node.js runtime")
+					}
+					if err := validateNoDecryptRefresh(proj, refresh, runProgram); err != nil {
+						return err
+					}
+				} else {
+					meta = metadata.GetLanguageRuntimeMetadata(ctx, root, proj)
+				}
 			}
 
 			if err := validateAttachDebuggerFlag(attachDebugger); err != nil {
@@ -465,9 +509,13 @@ func NewPreviewCmd() *cobra.Command {
 				return deployment.RunDeployment(ctx, ws, cmd, displayOpts, apitype.Preview, stackName, url, remoteArgs)
 			}
 
-			isDIYBackend, err := cmdBackend.IsDIYBackend(ctx, cmdBackend.DefaultLoginManager, ws, displayOpts)
-			if err != nil {
-				return err
+			isDIYBackend := true
+			if !noDecrypt {
+				var err error
+				isDIYBackend, err = cmdBackend.IsDIYBackend(ctx, cmdBackend.DefaultLoginManager, ws, displayOpts)
+				if err != nil {
+					return err
+				}
 			}
 
 			// by default, we are going to suppress the permalink when using DIY backends
@@ -487,31 +535,46 @@ func NewPreviewCmd() *cobra.Command {
 				return err
 			}
 
-			s, err := cmdStack.RequireStack(
-				ctx,
-				cmdutil.Diag(),
-				ws,
-				cmdBackend.DefaultLoginManager,
-				stackName,
-				cmdStack.OfferNew,
-				displayOpts,
-				configFile,
-			)
-			if err != nil {
-				return err
-			}
-			if err = cmdStack.RejectConfigFlagsOnManagedStack(s, configArray, configFile); err != nil {
-				return err
-			}
-
-			// Save any config values passed via flags.
-			if err = parseAndSaveConfigArray(ctx, cmdutil.Diag(), ws, s, configArray, configPath, configFile); err != nil {
-				return err
-			}
-
-			cfg, sm, err := config.GetStackConfiguration(ctx, cmdutil.Diag(), ssml, s, proj, configFile, envOverrides)
-			if err != nil {
-				return fmt.Errorf("getting stack configuration: %w", err)
+			var s backend.Stack
+			var cfg backend.StackConfiguration
+			var sm secrets.Manager
+			var secretsProvider secrets.Provider
+			var encrypter sdkconfig.Encrypter
+			var decrypter sdkconfig.Decrypter
+			if noDecrypt {
+				var err error
+				s, err = cmdStack.RequireDIYPreviewStack(ctx, ws, cmdBackend.DefaultLoginManager, proj, stackName)
+				if err != nil {
+					return err
+				}
+				var crypter sdkconfig.Crypter
+				cfg, crypter, err = config.GetRedactedStackConfiguration(ctx, cmdutil.Diag(), s, proj, configFile)
+				if err != nil {
+					return fmt.Errorf("getting stack configuration: %w", err)
+				}
+				encrypter, decrypter = crypter, crypter
+				meta = metadata.GetLanguageRuntimeMetadata(ctx, root, proj)
+			} else {
+				var err error
+				s, err = cmdStack.RequireStack(
+					ctx, cmdutil.Diag(), ws, cmdBackend.DefaultLoginManager, stackName, cmdStack.OfferNew,
+					displayOpts, configFile,
+				)
+				if err != nil {
+					return err
+				}
+				if err = cmdStack.RejectConfigFlagsOnManagedStack(s, configArray, configFile); err != nil {
+					return err
+				}
+				if err = parseAndSaveConfigArray(ctx, cmdutil.Diag(), ws, s, configArray, configPath, configFile); err != nil {
+					return err
+				}
+				cfg, sm, err = config.GetStackConfiguration(ctx, cmdutil.Diag(), ssml, s, proj, configFile, envOverrides)
+				if err != nil {
+					return fmt.Errorf("getting stack configuration: %w", err)
+				}
+				encrypter, decrypter = sm.Encrypter(), sm.Decrypter()
+				secretsProvider = cmdBackend.SecretsProvider(cmdBackend.DefaultLoginManager)
 			}
 
 			m, err := metadata.GetUpdateMetadata(message, root, execKind, execAgent, planFilePath != "", cfg, cmd.Flags())
@@ -520,15 +583,18 @@ func NewPreviewCmd() *cobra.Command {
 			}
 			cmdutil.SetStringSpanAttributes(ctx, m.Environment)
 
-			decrypter := sm.Decrypter()
-			encrypter := sm.Encrypter()
-
 			stackName := s.Ref().Name().String()
 			if skipConfigValidation {
 				// Still apply project config defaults onto the stack config, but skip validation.
 				if configErr := pkgWorkspace.ApplyProjectConfig(
 					ctx, stackName, proj, cfg.Environment, cfg.Config, encrypter, decrypter); configErr != nil {
 					return fmt.Errorf("applying stack config: %w", configErr)
+				}
+			} else if noDecrypt {
+				if err := pkgWorkspace.ValidateRedactedStackConfigAndApplyProjectConfig(
+					ctx, stackName, proj, cfg.Config, encrypter, decrypter,
+				); err != nil {
+					return fmt.Errorf("validating stack config: %w", err)
 				}
 			} else {
 				configErr := pkgWorkspace.ValidateStackConfigAndApplyProjectConfig(
@@ -595,7 +661,7 @@ func NewPreviewCmd() *cobra.Command {
 					IgnoreProtect:             ignoreProtect,
 					// If we're trying to save a plan then we _need_ to generate it. We also turn this on in
 					// experimental mode to just get more testing of it.
-					GeneratePlan:         env.Experimental.Value() || planFilePath != "",
+					GeneratePlan:         !noDecrypt && (env.Experimental.Value() || planFilePath != ""),
 					Experimental:         env.Experimental.Value(),
 					AttachDebugger:       attachDebugger,
 					Autonamer:            autonamer,
@@ -629,7 +695,7 @@ func NewPreviewCmd() *cobra.Command {
 				Opts:               opts,
 				StackConfiguration: cfg,
 				SecretsManager:     sm,
-				SecretsProvider:    cmdBackend.SecretsProvider(cmdBackend.DefaultLoginManager),
+				SecretsProvider:    secretsProvider,
 				Scopes:             backend.CancellationScopes,
 				CoherenceWindow:    coherenceWindow,
 			}, events)
@@ -715,6 +781,10 @@ func NewPreviewCmd() *cobra.Command {
 	cmd.PersistentFlags().StringVar(
 		&planFilePath, "save-plan", "",
 		"[PREVIEW] Save the operations proposed by the preview to a plan file at the given path")
+	cmd.PersistentFlags().BoolVar(
+		&noDecrypt, "no-decrypt", false,
+		"Preview a local Node.js stack on a DIY backend with secrets treated as unknown "+
+			"(requires the matching fork language host and the fork @pulumi/pulumi project dependency)")
 	cmd.Flags().BoolVarP(
 		&showSecrets, "show-secrets", "", false,
 		"Show secrets in plaintext in the CLI output,"+

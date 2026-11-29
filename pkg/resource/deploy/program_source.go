@@ -16,7 +16,9 @@ package deploy
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/blang/semver"
 	"github.com/pulumi/pulumi/pkg/v3/codegen/convert"
@@ -24,7 +26,7 @@ import (
 	"github.com/pulumi/pulumi/pkg/v3/pluginstorage"
 	"github.com/pulumi/pulumi/pkg/v3/resource/plugin"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/promise"
-	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/config"
+	sdkconfig "github.com/pulumi/pulumi/sdk/v3/go/common/resource/config"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/util/contract"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/util/result"
 )
@@ -54,8 +56,8 @@ type programSource struct {
 }
 
 func (src *programSource) run(resourceMonitorTarget string) *promise.Promise[struct{}] {
-	// Decrypt the configuration.
-	config, err := src.runinfo.Target.Config.Decrypt(src.runinfo.Target.Decrypter)
+	// Prepare configuration for the language runtime.
+	config, err := src.runinfo.Target.ProgramConfig()
 	if err != nil {
 		return promise.Errorf[struct{}]("failed to decrypt config: %w", err)
 	}
@@ -92,8 +94,8 @@ func (src *programSource) run(resourceMonitorTarget string) *promise.Promise[str
 
 // forkRun performs the evaluation from a distinct goroutine. This function blocks until it's our turn to go.
 func (src *programSource) forkRun(
-	config map[config.Key]string,
-	configSecretKeys []config.Key,
+	config map[sdkconfig.Key]string,
+	configSecretKeys []sdkconfig.Key,
 	resourceMonitorTarget string,
 	loaderServer *plugin.GrpcServer,
 ) *promise.Promise[struct{}] {
@@ -117,11 +119,25 @@ func (src *programSource) forkRun(
 			contract.Assertf(langhost != nil, "expected non-nil language host %s", rt)
 
 			rtopts := src.runinfo.Proj.Runtime.Options()
-			programInfo := plugin.NewProgramInfo(
-				/* rootDirectory */ src.runinfo.ProjectRoot,
-				/* programDirectory */ src.runinfo.Pwd,
-				/* entryPoint */ src.runinfo.Program,
-				/* options */ rtopts)
+			if _, set := rtopts[sdkconfig.PreviewNoDecryptCapability]; set {
+				rtopts = maps.Clone(rtopts)
+				delete(rtopts, sdkconfig.PreviewNoDecryptCapability)
+			}
+			programInfo := plugin.NewProgramInfo(src.runinfo.ProjectRoot, src.runinfo.Pwd, src.runinfo.Program, rtopts)
+			if src.runinfo.Target.PreviewNoDecrypt {
+				about, err := langhost.About(src.plugctx.Request(), programInfo)
+				if err != nil {
+					return fmt.Errorf("--no-decrypt requires the matching fork Node.js language host: %w", err)
+				}
+				if about.Metadata[sdkconfig.PreviewNoDecryptCapability] != sdkconfig.PreviewNoDecryptProtocolVersion {
+					return errors.New("--no-decrypt requires the matching fork Node.js language host; " +
+						"install pulumi and pulumi-language-nodejs from the same fork build")
+				}
+				options := make(map[string]any, len(rtopts)+1)
+				maps.Copy(options, rtopts)
+				options[sdkconfig.PreviewNoDecryptCapability] = sdkconfig.PreviewNoDecryptProtocolVersion
+				programInfo = plugin.NewProgramInfo(src.runinfo.ProjectRoot, src.runinfo.Pwd, src.runinfo.Program, options)
+			}
 
 			// Now run the actual program.
 			progerr, bail, err := langhost.Run(src.plugctx.Request(), plugin.RunInfo{

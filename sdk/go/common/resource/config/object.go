@@ -374,21 +374,24 @@ func (c object) marshalValue() (v Value, err error) {
 }
 
 // marshalObjectValue converts the receiver into a shape that is compatible with Value.ToObject().
-func (c object) marshalObjectValue(root bool) any {
+func (c object) marshalObjectValue(root, redactSecrets bool) any {
 	switch v := c.value.(type) {
 	case []object:
 		vs := make([]any, len(v))
 		for i, v := range v {
-			vs[i] = v.marshalObjectValue(false)
+			vs[i] = v.marshalObjectValue(false, redactSecrets)
 		}
 		return vs
 	case map[string]object:
 		vs := make(map[string]any, len(v))
 		for k, v := range v {
-			vs[k] = v.marshalObjectValue(false)
+			vs[k] = v.marshalObjectValue(false, redactSecrets)
 		}
 		return vs
 	case CiphertextSecret:
+		if redactSecrets {
+			return property.Computed
+		}
 		if !root {
 			return map[string]any{"secure": v.value}
 		}

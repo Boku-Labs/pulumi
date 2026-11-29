@@ -93,3 +93,21 @@ func CurrentBackendWithOptions(
 	// Only set current if we don't currently have a cloud URL set.
 	return lm.Login(ctx, ws, cmdutil.Diag(), url, project, url == "", insecure, opts.Color, loginOpts...)
 }
+
+// CurrentDIYPreviewBackend resolves the configured backend without persisting any login or store metadata.
+func CurrentDIYPreviewBackend(
+	ctx context.Context, ws pkgWorkspace.Context, lm LoginManager, project *workspace.Project,
+) (backend.Backend, error) {
+	url, err := pkgWorkspace.GetCurrentCloudURLWithAgentFallback(ws, env.Global(), project)
+	if err != nil {
+		return nil, fmt.Errorf("could not get cloud url: %w", err)
+	}
+	url, _, err = prepareBackend(ctx, lm.CredentialHelperSession(), ws, url, false)
+	if err != nil {
+		return nil, err
+	}
+	if !diy.IsDIYBackendURL(url) {
+		return nil, errors.New("--no-decrypt requires a DIY backend")
+	}
+	return diy.NewPreviewBackend(ctx, cmdutil.Diag(), url, project)
+}

@@ -17,6 +17,7 @@ package workspace
 import (
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/config"
@@ -29,7 +30,7 @@ func TestValidateStackConfigValues(t *testing.T) {
 		// If decrypter is nil, function should return immediately with no error.
 		project := &workspace.Project{Name: "testProject"}
 		stackCfg := config.Map{}
-		err := validateStackConfigValues("stackA", project, stackCfg, nil)
+		err := validateStackConfigValues("stackA", project, stackCfg, nil, false)
 		require.NoError(t, err)
 	})
 
@@ -39,7 +40,7 @@ func TestValidateStackConfigValues(t *testing.T) {
 		project := &workspace.Project{Name: "testProject"}
 		stackCfg := config.Map{}
 
-		err := validateStackConfigValues("stackA", project, stackCfg, config.NopDecrypter)
+		err := validateStackConfigValues("stackA", project, stackCfg, config.NopDecrypter, false)
 		require.NoError(t, err)
 	})
 
@@ -53,7 +54,7 @@ func TestValidateStackConfigValues(t *testing.T) {
 		wantErr := "decrypt failed"
 		dec := config.NewErrorCrypter(wantErr)
 
-		err := validateStackConfigValues("stackA", project, stackCfg, dec)
+		err := validateStackConfigValues("stackA", project, stackCfg, dec, false)
 		require.Error(t, err) //nolint:forbidigo // pre-existing
 		require.Contains(t, err.Error(), wantErr)
 	})
@@ -88,7 +89,7 @@ func TestValidateStackConfigValues(t *testing.T) {
 			config.MustMakeKey("testProject", "testSecret"):  config.NewSecureValue("dGVzdFZhbHVl"),
 		}
 
-		err := validateStackConfigValues("stackA", project, stackCfg, config.Base64Crypter)
+		err := validateStackConfigValues("stackA", project, stackCfg, config.Base64Crypter, false)
 		require.NoError(t, err)
 	})
 
@@ -133,4 +134,42 @@ func TestValidateStackConfigValues(t *testing.T) {
 		require.Error(t, err) //nolint:forbidigo // pre-existing
 		require.Contains(t, err.Error(), "must be of type")
 	})
+}
+
+func TestValidateRedactedStackConfig(t *testing.T) {
+	t.Parallel()
+
+	project := &workspace.Project{
+		Name: "project",
+		Config: map[string]workspace.ProjectConfigType{
+			"token": {Type: new("boolean"), Secret: true},
+			"list": {
+				Type:  new("array"),
+				Items: &workspace.ProjectConfigItemsType{Type: "integer"},
+			},
+			"defaulted": {Type: new("string"), Default: "public"},
+			"required":  {Type: new("string")},
+		},
+	}
+	crypter := config.NewErrorCrypter("unexpected cryptographic operation")
+	cfg := config.Map{
+		config.MustMakeKey("project", "token"): config.NewSecureValue("v1:unreadable"),
+		config.MustMakeKey("project", "list"):  config.NewSecureObjectValue(`[1,{"secure":"v2:wrapped:payload"}]`),
+	}
+	validate := func() error {
+		return ValidateRedactedStackConfigAndApplyProjectConfig(t.Context(), "dev", project, cfg, crypter, crypter)
+	}
+	require.ErrorContains(t, validate(), "missing configuration value 'required'")
+	cfg[config.MustMakeKey("project", "required")] = config.NewValue("present")
+	require.NoError(t, validate())
+
+	value := cfg[config.MustMakeKey("project", "defaulted")]
+	text, err := value.Value(crypter)
+	require.NoError(t, err)
+	assert.Equal(t, "public", text)
+	cfg[config.MustMakeKey("project", "list")] = config.NewSecureObjectValue(`["wrong",{"secure":"v2:wrapped:payload"}]`)
+	require.ErrorContains(t, validate(), "must be of type")
+	cfg[config.MustMakeKey("project", "list")] = config.NewSecureObjectValue(`[1,{"secure":"v2:wrapped:payload"}]`)
+	cfg[config.MustMakeKey("project", "token")] = config.NewValue("true")
+	require.ErrorContains(t, validate(), "must be encrypted")
 }

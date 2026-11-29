@@ -43,6 +43,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -103,6 +104,8 @@ const (
 	// The runtime expects the array of secret config keys to be saved to this environment variable.
 	//nolint:gosec
 	pulumiConfigSecretKeysVar = "PULUMI_CONFIG_SECRET_KEYS"
+	// Only the verified run subprocess receives the no-decrypt transport mode.
+	previewNoDecryptEnv = "PULUMI_NODEJS_PREVIEW_NO_DECRYPT"
 
 	// A exit-code we recognize when the nodejs process exits.  If we see this error, there's no
 	// need for us to print any additional error messages since the user already got a good
@@ -414,6 +417,30 @@ func (host *nodeLanguageHost) connectToEngine() (pulumirpc.EngineClient, io.Clos
 
 // minBunPulumiSDKVersion is the minimum @pulumi/pulumi version required for the bun runtime.
 var minBunPulumiSDKVersion = semver.MustParse("3.226.0")
+
+func checkNoDecryptSDK(ctx context.Context, programDirectory, nodeBin string) error {
+	const sdkRequired = "--no-decrypt requires the fork @pulumi/pulumi Node.js SDK; install it in the project"
+	path, err := locateModule(ctx, "@pulumi/pulumi/package.json", programDirectory, nodeBin, false)
+	if err != nil {
+		return fmt.Errorf("%s: %w", sdkRequired, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("%s: %w", sdkRequired, err)
+	}
+	var manifest struct {
+		Pulumi struct {
+			PreviewNoDecrypt string `json:"previewNoDecrypt"`
+		} `json:"pulumi"`
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return fmt.Errorf("%s: %w", sdkRequired, err)
+	}
+	if manifest.Pulumi.PreviewNoDecrypt != config.PreviewNoDecryptProtocolVersion {
+		return errors.New(sdkRequired)
+	}
+	return nil
+}
 
 // checkPulumiSDKVersion verifies that the installed @pulumi/pulumi package meets the minimum version required by the
 // bun runtime.
@@ -777,6 +804,10 @@ func getPluginVersion(info packageJSON) (string, error) {
 
 // Run is the RPC endpoint for LanguageRuntimeServer::Run
 func (host *nodeLanguageHost) Run(ctx context.Context, req *pulumirpc.RunRequest) (*pulumirpc.RunResponse, error) {
+	mode, hasMode := req.Info.GetOptions().AsMap()[config.PreviewNoDecryptCapability]
+	if hasMode && (!req.GetDryRun() || mode != config.PreviewNoDecryptProtocolVersion) {
+		return &pulumirpc.RunResponse{Error: "invalid --no-decrypt preview transport mode"}, nil
+	}
 	tracingSpan := opentracing.SpanFromContext(ctx)
 
 	engineClient, closer, err := host.connectToEngine()
@@ -850,6 +881,17 @@ func (host *nodeLanguageHost) Run(ctx context.Context, req *pulumirpc.RunRequest
 		runPath = defaultRunPath
 	}
 
+	if hasMode {
+		if runPath != defaultRunPath || host.forceTsc {
+			return &pulumirpc.RunResponse{
+				Error: "--no-decrypt requires the default runner from the fork @pulumi/pulumi SDK",
+			}, nil
+		}
+		if err := checkNoDecryptSDK(ctx, req.Info.ProgramDirectory, runtimeBin); err != nil {
+			return &pulumirpc.RunResponse{Error: err.Error()}, nil
+		}
+	}
+
 	// If we're forcing tsc the program directory for running is actually ./bin, we fixup EntryPoint here so execRuntime
 	// passes it to nodejs to run.
 	if host.forceTsc {
@@ -869,7 +911,7 @@ func (host *nodeLanguageHost) Run(ctx context.Context, req *pulumirpc.RunRequest
 		defer close(responseChannel)
 		responseChannel <- host.execRuntime(
 			ctx, req, engineClient, runtimeBin, runPath,
-			fmt.Sprintf("127.0.0.1:%d", handle.Port), pipes.directory())
+			fmt.Sprintf("127.0.0.1:%d", handle.Port), pipes.directory(), hasMode)
 	}()
 
 	// Wait for one of our launched goroutines to signal that we're done.  This might be our proxy
@@ -895,10 +937,11 @@ func (host *nodeLanguageHost) Run(ctx context.Context, req *pulumirpc.RunRequest
 // `responseChannel` arg.
 func (host *nodeLanguageHost) execRuntime(ctx context.Context, req *pulumirpc.RunRequest,
 	engineClient pulumirpc.EngineClient, runtimeBin, runPath, address, pipesDirectory string,
+	previewNoDecrypt bool,
 ) *pulumirpc.RunResponse {
 	// Actually launch nodejs or bun and process the result of it into an appropriate response object.
 	args := host.constructArguments(req, runPath, address, pipesDirectory)
-	config, err := host.constructConfig(req)
+	configJSON, err := host.constructConfig(req)
 	if err != nil {
 		err = fmt.Errorf("failed to serialize configuration: %w", err)
 		return &pulumirpc.RunResponse{Error: err.Error()}
@@ -909,8 +952,14 @@ func (host *nodeLanguageHost) execRuntime(ctx context.Context, req *pulumirpc.Ru
 		return &pulumirpc.RunResponse{Error: err.Error()}
 	}
 
-	env := os.Environ()
-	env = append(env, pulumiConfigVar+"="+config)
+	env := slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		key, _, _ := strings.Cut(entry, "=")
+		return strings.EqualFold(key, previewNoDecryptEnv)
+	})
+	if previewNoDecrypt {
+		env = append(env, previewNoDecryptEnv+"="+config.PreviewNoDecryptProtocolVersion)
+	}
+	env = append(env, pulumiConfigVar+"="+configJSON)
 	env = append(env, pulumiConfigSecretKeysVar+"="+configSecretKeys)
 
 	opts, err := parseOptions(req.Info.Options.AsMap(), host.runtime)
@@ -1477,6 +1526,9 @@ func (host *nodeLanguageHost) About(ctx context.Context,
 	metadata := map[string]string{
 		"packagemanager":        pm.Name(),
 		"packagemanagerVersion": pmVersion,
+	}
+	if host.runtime == "nodejs" {
+		metadata[config.PreviewNoDecryptCapability] = config.PreviewNoDecryptProtocolVersion
 	}
 	if tsVersion != "" {
 		metadata["typescriptVersion"] = tsVersion

@@ -13,9 +13,102 @@
 // limitations under the License.
 
 import * as assert from "assert";
-import { Config, runtime } from "../index";
+import { Config, isUnknown, Output, runtime } from "../index";
 
 describe("config", () => {
+    const modeEnv = "PULUMI_NODEJS_PREVIEW_NO_DECRYPT";
+
+    it("returns typed root secrets as unknown during a secret-blind preview", async () => {
+        const sentinel = "\x00pulumi:no-decrypt:v1\x00";
+        const config = new Config("pkg");
+        runtime.setAllConfig({ "pkg:scalar": sentinel, "pkg:public": sentinel }, ["pkg:scalar"]);
+        runtime._setIsDryRun(true);
+        try {
+            assert.strictEqual(await config.requireSecret("scalar").promise(), sentinel);
+            process.env[modeEnv] = "1";
+            const secrets = [
+                config.getSecret("scalar", { allowedValues: ["valid"] }),
+                config.requireSecret("scalar", { minLength: 100 }),
+                config.getSecretNumber("scalar", { min: 100 }),
+                config.requireSecretNumber("scalar"),
+                config.getSecretBoolean("scalar"),
+                config.requireSecretBoolean("scalar"),
+                config.getSecretObject("scalar"),
+                config.requireSecretObject("scalar"),
+            ];
+            for (const secret of secrets) {
+                assert.ok(secret);
+                assert.strictEqual(await secret.isKnown, false);
+                assert.strictEqual(await secret.isSecret, true);
+                assert.ok(isUnknown(await secret.promise(true)));
+                let applied = false;
+                await secret
+                    .apply(() => {
+                        applied = true;
+                    })
+                    .promise();
+                assert.strictEqual(applied, false);
+            }
+            const unknownGetterError = /Configuration 'pkg:scalar' is unknown/;
+            assert.throws(() => config.requireNumber("scalar"), unknownGetterError);
+            assert.throws(() => config.getBoolean("scalar"), unknownGetterError);
+            assert.throws(() => config.requireObject("scalar"), unknownGetterError);
+            assert.throws(() => config.require("scalar"), unknownGetterError);
+            assert.strictEqual(config.getSecretBoolean("missing"), undefined);
+            assert.throws(() => config.requireSecretNumber("missing"), /Missing required configuration variable/);
+            assert.strictEqual(config.require("public"), sentinel);
+
+            runtime._setIsDryRun(false);
+            assert.strictEqual(await config.requireSecret("scalar").promise(), sentinel);
+        } finally {
+            delete process.env[modeEnv];
+            runtime._setIsDryRun(false);
+            runtime.setAllConfig({});
+        }
+    });
+
+    it("preserves public siblings in mixed configuration", async () => {
+        const config = new Config("pkg");
+        runtime.setAllConfig({ "pkg:mixed": '{"values":[false,{"__pulumiUnknown":true}]}' }, ["pkg:mixed"]);
+        process.env[modeEnv] = "1";
+        runtime._setIsDryRun(true);
+        try {
+            const unknownGetterError = /Configuration 'pkg:mixed' is unknown/;
+            assert.throws(() => config.require("mixed"), unknownGetterError);
+            assert.throws(() => config.getBoolean("mixed"), unknownGetterError);
+            assert.throws(() => config.requireNumber("mixed"), unknownGetterError);
+            const scalarViews: (Output<unknown> | undefined)[] = [
+                config.requireSecret("mixed", { allowedValues: ["valid"] }),
+                config.getSecret("mixed", { minLength: 100 }),
+                config.requireSecretNumber("mixed"),
+                config.getSecretBoolean("mixed"),
+            ];
+            for (const value of scalarViews) {
+                assert.ok(value);
+                assert.strictEqual(await value.isKnown, false);
+                assert.strictEqual(await value.isSecret, true);
+                let applied = false;
+                await value
+                    .apply(() => {
+                        applied = true;
+                    })
+                    .promise();
+                assert.strictEqual(applied, false);
+            }
+            const mixed = config.requireObject<{ values: unknown[] }>("mixed");
+            assert.strictEqual(mixed.values[0], false);
+            assert.ok(isUnknown(mixed.values[1]));
+            const secret = config.requireSecretObject<typeof mixed>("mixed");
+            assert.strictEqual(await secret.isKnown, false);
+            assert.strictEqual(await secret.isSecret, true);
+            assert.strictEqual((await secret.promise(true)).values[0], false);
+        } finally {
+            delete process.env[modeEnv];
+            runtime._setIsDryRun(false);
+            runtime.setAllConfig({});
+        }
+    });
+
     it("works, basically", () => {
         // Set up some config and then read them back as strings.
         runtime.setConfig("pkg:a", "foo");
@@ -87,7 +180,9 @@ describe("config", () => {
             config.require("color", { allowedValues: ["purple", "black", "blue"] });
         });
         assert.throws(() => {
-            config.require("missing", { allowedValues: ["purple", "orange", "blue"] });
+            config.require("missing", {
+                allowedValues: ["purple", "orange", "blue"],
+            });
         });
     });
     it("does min/max (strlen)", () => {

@@ -171,6 +171,36 @@ func RequireStack(ctx context.Context, sink diag.Sink, ws pkgWorkspace.Context, 
 	return nil, backenderr.StackNotFoundError{StackName: stackName}
 }
 
+// RequireDIYPreviewStack requires an existing stack in the read-only preview backend.
+func RequireDIYPreviewStack(
+	ctx context.Context, ws pkgWorkspace.Context, lm cmdBackend.LoginManager, project *workspace.Project, name string,
+) (backend.Stack, error) {
+	b, err := cmdBackend.CurrentDIYPreviewBackend(ctx, ws, lm, project)
+	if err != nil {
+		return nil, err
+	}
+	var s backend.Stack
+	if name == "" {
+		s, err = state.CurrentStack(ctx, ws, b)
+	} else {
+		var ref backend.StackReference
+		ref, err = b.ParseStackReference(name)
+		if err == nil {
+			s, err = b.GetStack(ctx, ref)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if s == nil {
+		if name == "" {
+			return nil, errors.New("--no-decrypt requires an existing stack; select one with --stack")
+		}
+		return nil, backenderr.StackNotFoundError{StackName: name}
+	}
+	return s, nil
+}
+
 func requireCurrentStack(
 	ctx context.Context, sink diag.Sink, ws pkgWorkspace.Context,
 	lm cmdBackend.LoginManager, lopt LoadOption, opts display.Options, configFile string,

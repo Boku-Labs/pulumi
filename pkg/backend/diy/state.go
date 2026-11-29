@@ -93,6 +93,13 @@ func (b *diyBackend) getTarget(
 	if err != nil {
 		return nil, err
 	}
+	if b.previewNoDecrypt && snapshot != nil {
+		for _, res := range snapshot.Resources {
+			if !res.Delete && res.RefreshBeforeUpdate {
+				return nil, fmt.Errorf("--no-decrypt cannot preview resource %q with RefreshBeforeUpdate", res.URN)
+			}
+		}
+	}
 	// Load stack tags
 	tags, err := b.loadStackTags(ctx, ref)
 	if err != nil {
@@ -100,12 +107,13 @@ func (b *diyBackend) getTarget(
 	}
 
 	return &deploy.Target{
-		Name:         ref.Name(),
-		Organization: "organization", // diy has no organizations really, but we just always say it's "organization"
-		Config:       cfg,
-		Decrypter:    dec,
-		Snapshot:     snapshot,
-		Tags:         tags,
+		Name:             ref.Name(),
+		Organization:     "organization", // diy has no organizations really, but we just always say it's "organization"
+		Config:           cfg,
+		PreviewNoDecrypt: b.previewNoDecrypt,
+		Decrypter:        dec,
+		Snapshot:         snapshot,
+		Tags:             tags,
 	}, nil
 }
 
@@ -145,7 +153,12 @@ func (b *diyBackend) getSnapshot(ctx context.Context,
 	}
 
 	// Materialize an actual snapshot object.
-	snap, err := stack.DeserializeCheckpoint(ctx, secretsProvider, checkpoint)
+	var snap *deploy.Snapshot
+	if b.previewNoDecrypt {
+		snap, err = stack.DeserializeRedactedCheckpoint(ctx, checkpoint)
+	} else {
+		snap, err = stack.DeserializeCheckpoint(ctx, secretsProvider, checkpoint)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +201,12 @@ func (b *diyBackend) getSnapshotStackOutputs(ctx context.Context,
 	if checkpoint == nil || checkpoint.Latest == nil {
 		return property.Map{}, nil
 	}
-	outputs, err := stack.DeserializeStackOutputs(ctx, *checkpoint.Latest, secretsProvider)
+	var outputs resource.PropertyMap
+	if b.previewNoDecrypt {
+		outputs, err = stack.DeserializeRedactedStackOutputs(ctx, *checkpoint.Latest)
+	} else {
+		outputs, err = stack.DeserializeStackOutputs(ctx, *checkpoint.Latest, secretsProvider)
+	}
 	if err != nil {
 		return property.Map{}, err
 	}

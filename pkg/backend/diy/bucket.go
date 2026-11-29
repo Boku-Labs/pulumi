@@ -16,6 +16,7 @@ package diy
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -46,8 +47,11 @@ type Bucket interface {
 // filepath.join which can make paths like `c:\temp\etc`.  gocloud's fileblob then converts those
 // backslashes to the hex string __0x5c__, breaking things on windows completely.
 type wrappedBucket struct {
-	bucket *blob.Bucket
+	bucket   *blob.Bucket
+	readOnly bool
 }
+
+var errReadOnlyBucket = errors.New("DIY state store is read-only during --no-decrypt preview")
 
 func retryOp(op func() error) error {
 	var err error
@@ -64,6 +68,9 @@ func retryOp(op func() error) error {
 }
 
 func (b *wrappedBucket) Copy(ctx context.Context, dstKey, srcKey string, opts *blob.CopyOptions) (err error) {
+	if b.readOnly {
+		return errReadOnlyBucket
+	}
 	var optsCopy blob.CopyOptions
 	if opts != nil {
 		optsCopy = *opts
@@ -109,6 +116,9 @@ func fixupS3CopySource(input *awss3.CopyObjectInput) {
 }
 
 func (b *wrappedBucket) Delete(ctx context.Context, key string) (err error) {
+	if b.readOnly {
+		return errReadOnlyBucket
+	}
 	return retryOp(func() error {
 		return b.bucket.Delete(ctx, filepath.ToSlash(key))
 	})
@@ -129,6 +139,9 @@ func (b *wrappedBucket) ReadAll(ctx context.Context, key string) (_ []byte, err 
 }
 
 func (b *wrappedBucket) WriteAll(ctx context.Context, key string, p []byte, opts *blob.WriterOptions) (err error) {
+	if b.readOnly {
+		return errReadOnlyBucket
+	}
 	return b.bucket.WriteAll(ctx, filepath.ToSlash(key), p, opts)
 }
 

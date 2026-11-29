@@ -453,7 +453,7 @@ type StepEventStateMetadata struct {
 func makeEventEmitter(events chan<- Event, update UpdateInfo) (eventEmitter, error) {
 	target := update.Target
 	var secrets []string
-	if target != nil && target.Config.HasSecureValue() {
+	if target != nil && !target.PreviewNoDecrypt && target.Config.HasSecureValue() {
 		for k, v := range target.Config {
 			if !v.Secure() {
 				continue

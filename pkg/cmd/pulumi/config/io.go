@@ -63,6 +63,24 @@ func GetStackConfiguration(
 	return getStackConfigurationWithFallback(ctx, sink, ssml, stack, project, nil, configFile, envOverrides)
 }
 
+// GetRedactedStackConfiguration reads local config without opening ESC or initializing a secrets manager.
+func GetRedactedStackConfiguration(
+	ctx context.Context, sink diag.Sink, s backend.Stack, project *workspace.Project, configFile string,
+) (backend.StackConfiguration, config.Crypter, error) {
+	if loc := s.ConfigLocation(); loc.IsRemote || loc.ManagedEnvironment != "" {
+		return backend.StackConfiguration{}, nil, errors.New("--no-decrypt requires local stack configuration without ESC")
+	}
+	ps, err := cmdStack.LoadProjectStack(ctx, sink, project, s, configFile)
+	if err != nil {
+		return backend.StackConfiguration{}, nil, err
+	}
+	if ps.Environment != nil {
+		return backend.StackConfiguration{}, nil, errors.New("--no-decrypt cannot evaluate ESC environments")
+	}
+	crypter := config.NewErrorCrypter("secure values are unavailable during --no-decrypt preview")
+	return backend.StackConfiguration{Config: ps.Config, Decrypter: crypter}, crypter, nil
+}
+
 var errDestroyManagedOutsideProject = cmdStack.ManagedEnvironmentNotSupportedError(
 	"`pulumi destroy` outside the project directory")
 

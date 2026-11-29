@@ -184,8 +184,8 @@ func (src *evalSource) Stack() tokens.StackName {
 func (src *evalSource) Iterate(ctx context.Context, providers ProviderSource) (SourceIterator, error) {
 	tracingSpan := opentracing.SpanFromContext(ctx)
 
-	// Decrypt the configuration.
-	config, err := src.runinfo.Target.Config.Decrypt(src.runinfo.Target.Decrypter)
+	// Prepare configuration for plugins.
+	config, err := src.runinfo.Target.ProgramConfig()
 	if err != nil {
 		return nil, fmt.Errorf("failed to decrypt config: %w", err)
 	}

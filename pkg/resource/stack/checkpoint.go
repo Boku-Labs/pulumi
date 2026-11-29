@@ -213,6 +213,15 @@ func DeserializeCheckpoint(
 	return nil, nil
 }
 
+// DeserializeRedactedCheckpoint deserializes a checkpoint with unknown secret values.
+func DeserializeRedactedCheckpoint(ctx context.Context, checkpoint *apitype.CheckpointV3) (*deploy.Snapshot, error) {
+	contract.Requiref(checkpoint != nil, "checkpoint", "must not be nil")
+	if checkpoint.Latest == nil {
+		return nil, nil
+	}
+	return DeserializeRedactedDeploymentV3(ctx, *checkpoint.Latest)
+}
+
 // GetRootStackResource returns the root stack resource from a given snapshot, or nil if not found.
 func GetRootStackResource(snap *deploy.Snapshot) (*pkgresource.State, error) {
 	if snap != nil {

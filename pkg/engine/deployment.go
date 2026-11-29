@@ -250,8 +250,8 @@ func newDeployment(
 	contract.Assertf(target != nil, "update target cannot be nil")
 	projinfo := &Projinfo{Proj: proj, Root: info.Update.Root}
 
-	// Decrypt the configuration.
-	decryptedConfig, err := target.Config.Decrypt(target.Decrypter)
+	// Prepare configuration for plugins.
+	decryptedConfig, err := target.ProgramConfig()
 	if err != nil {
 		return nil, fmt.Errorf("failed to decrypt config: %w", err)
 	}
