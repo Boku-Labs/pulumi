@@ -1,0 +1,47 @@
+name: Build Boku Pulumi CLI
+description: Build and package the Pulumi CLI and Node.js language host
+
+inputs:
+  version:
+    description: Version reported by the packaged binaries
+    required: true
+  platform:
+    description: Platform suffix for the archive
+    required: true
+
+outputs:
+  archive:
+    description: Path to the release archive
+    value: ${{ steps.package.outputs.archive }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+      with:
+        go-version: '1.27.0'
+        cache: false
+    - name: Build and package CLI
+      id: package
+      shell: bash
+      env:
+        CGO_ENABLED: '0'
+        GOTOOLCHAIN: local
+        PLATFORM: ${{ inputs.platform }}
+        VERSION: ${{ inputs.version }}
+        PULUMI_SKIP_UPDATE_CHECK: 'true'
+      run: |
+        dist=$(mktemp -d "$RUNNER_TEMP/boku-cli.XXXXXX")
+        mkdir -p "$dist/pulumi"
+        flags=(
+          -mod=readonly -trimpath '-tags=osusergo,grpcnotrace'
+          -ldflags="-s -w -X github.com/pulumi/pulumi/sdk/v3/go/common/version.Version=$VERSION"
+        )
+        go -C pkg build "${flags[@]}" -o "$dist/pulumi/pulumi" ./cmd/pulumi
+        go -C sdk/nodejs/cmd/pulumi-language-nodejs build "${flags[@]}" -o "$dist/pulumi/pulumi-language-nodejs" .
+        test "$("$dist/pulumi/pulumi" version)" = "$VERSION"
+        test "$("$dist/pulumi/pulumi-language-nodejs" -version)" = "$VERSION"
+        cp LICENSE "$dist/pulumi/"
+        archive="$dist/pulumi-$VERSION-$PLATFORM.tar.gz"
+        tar -czf "$archive" -C "$dist" pulumi
+        printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
