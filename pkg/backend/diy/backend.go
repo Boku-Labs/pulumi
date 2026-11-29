@@ -345,7 +345,7 @@ func newDIYBackend(
 	// Read the Pulumi state metadata
 	// and ensure that it is compatible with this version of the CLI.
 	// The version in the metadata file informs which store we use.
-	meta, err := loadPulumiMeta(ctx, wbucket, opts.Env, opts.PreviewNoDecrypt)
+	meta, err := ensurePulumiMeta(ctx, wbucket, opts.PreviewNoDecrypt)
 	if err != nil {
 		return nil, err
 	}
@@ -388,12 +388,7 @@ See https://github.com/pulumi/pulumi/issues/19566.
 ================================================================================`)
 	}
 
-	if opts.PreviewNoDecrypt {
-		return backend, nil
-	}
-
-	// If we've disabled the warning, we're done.
-	if opts.Env.GetBool(env.DIYBackendNoLegacyWarning) {
+	if opts.PreviewNoDecrypt || opts.Env.GetBool(env.DIYBackendNoLegacyWarning) {
 		return backend, nil
 	}
 	// Otherwise, warn about any old stack files.

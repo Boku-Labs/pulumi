@@ -35,14 +35,6 @@ function secretDuringUpdate(read) {
     return pulumi.secret(pulumi.output(read()));
 }
 
-function stackOutput(ref, name) {
-    const projected = ref.outputs[name];
-    const secret = ref.secretOutputNames.apply(names => names.includes(name));
-    return new pulumi.Output(
-        projected.resources(), projected.promise(true), projected.isKnown, secret.promise(), projected.allResources(),
-    );
-}
-
 // SDK 3.187.0 discards ComponentResource arguments for local components.
 class ProtectedComponent extends pulumi.Resource {
     constructor(message) {
@@ -62,8 +54,8 @@ if (pulumi.getStack() === "source") {
     const reference = process.env.MISSING_REFERENCE ? "missing" : "source";
     const state = new pulumi.StackReference("organization/fixture/" + reference);
     const bool = secretDuringUpdate(() => config.requireSecret("bool"));
-    const publicOutput = stackOutput(state, "public");
-    const privateOutput = stackOutput(state, "private");
+    const publicOutput = state.outputs.public;
+    const privateOutput = state.outputs.private;
     exports.validated = (async () => {
         const redacted = process.env.EXPECT_REDACTED === "true";
         const dryRun = pulumi.runtime.isDryRun();
@@ -71,8 +63,7 @@ if (pulumi.getStack() === "source") {
         assert.equal(config.require("defaulted"), "project-default");
         assert.equal(Object.hasOwn(pulumi.runtime.allConfig(), "fixture:bool"), !redacted);
         assert.equal(await publicOutput.promise(), "cross-stack-public");
-        assert.equal(await publicOutput.isSecret, false);
-        assert.equal(await stackOutput(state, "missing").promise(), undefined);
+        assert.equal(await state.outputs.missing.promise(), undefined);
         for (const [value, known] of [[bool, !dryRun], [privateOutput, !redacted]]) {
             assert.equal(await value.isSecret, true);
             assert.equal(await value.isKnown, known);
@@ -197,12 +188,9 @@ def test(cli_dir, sdk):
                              if path not in before or path not in after or before[path] != after[path])
             assert not changed, changed
 
-        run("preview", "--no-decrypt", expected="cannot be used with refresh", extra_env=unreadable)
-        run("preview", "--no-decrypt", "--refresh", expected="cannot be used with refresh", extra_env=unreadable)
-        run("preview", "--no-decrypt", "--save-plan", "plan.json", expected="--save-plan", extra_env=unreadable)
         run("preview", "--no-decrypt", "--refresh=false", expected='unknown stack "organization/fixture/missing"',
             extra_env=unreadable | {"MISSING_REFERENCE": "true"})
-        result = run("preview", "--no-decrypt", "--refresh=false", "--json",
+        result = run("preview", "--no-decrypt", "--refresh=false", "--config-path", "--run-program", "--json",
                      extra_env=unreadable | {"PUBLIC_MESSAGE": "after"})
 
         events = [json.loads(line) for line in result.stdout.splitlines()]
@@ -243,5 +231,5 @@ def test(cli_dir, sdk):
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:
-        sys.exit(f"usage: {sys.argv[0]} CLI_BIN_DIR BUILT_NODE_SDK_DIR")
+        sys.exit(f"usage: {sys.argv[0]} CLI_BIN_DIR NODE_SDK_DIR")
     test(*(Path(arg).resolve(strict=True) for arg in sys.argv[1:]))

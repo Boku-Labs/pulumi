@@ -834,18 +834,17 @@ func TestBuildImportFile_regress_24056(t *testing.T) {
 func TestPreviewNoDecryptRefresh(t *testing.T) {
 	t.Parallel()
 	project := &workspace.Project{Options: &workspace.ProjectOptions{Refresh: "always"}}
-	require.ErrorContains(t, validateNoDecryptRefresh(project, "", false), "cannot be used with refresh")
-	require.ErrorContains(t, validateNoDecryptRefresh(project, "true", false), "cannot be used with refresh")
-	require.ErrorContains(t, validateNoDecryptRefresh(project, "false", true), "--run-program")
-	require.ErrorContains(t, validateNoDecryptRefresh(project, "invalid", false), "unable to determine")
-	require.NoError(t, validateNoDecryptRefresh(project, "false", false))
+	require.ErrorContains(t, validateNoDecryptRefresh(project, ""), "cannot be used with refresh")
+	require.ErrorContains(t, validateNoDecryptRefresh(project, "true"), "cannot be used with refresh")
+	require.ErrorContains(t, validateNoDecryptRefresh(project, "invalid"), "unable to determine")
+	require.NoError(t, validateNoDecryptRefresh(project, "false"))
 }
 
 func TestPreviewNoDecryptIncompatibleFlags(t *testing.T) {
 	t.Parallel()
 	for _, flag := range []string{
 		"--save-plan=plan.json", "--show-secrets", "--import-file=import.json", "--config=key=value",
-		"--config-path", "--override-env=source=target", "--ignore-protect",
+		"--override-env=source=target", "--ignore-protect",
 	} {
 		t.Run(flag, func(t *testing.T) {
 			t.Parallel()

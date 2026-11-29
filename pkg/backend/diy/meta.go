@@ -19,7 +19,6 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/pulumi/pulumi/sdk/v3/go/common/env"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/util/contract"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/workspace"
 	"gocloud.dev/gcerrors"
@@ -56,13 +55,9 @@ type pulumiMeta struct {
 // Unlike [readPulumiMeta],
 // the result of this function will always be non-nil if the error is nil.
 //
-// If the bucket is empty, this will create a new metadata file
-// with the latest version number.
-// This can be overridden by setting the environment variable
-// "PULUMI_diy_BACKEND_LEGACY_LAYOUT" to "1".
-// ensurePulumiMeta uses the provided 'getenv' function
-// to read the environment variable.
-func ensurePulumiMeta(ctx context.Context, b Bucket, e env.Env) (*pulumiMeta, error) {
+// In read-only mode, a missing metadata file is treated as legacy state.
+// Otherwise, an empty bucket is initialized with the latest version.
+func ensurePulumiMeta(ctx context.Context, b Bucket, readOnly bool) (*pulumiMeta, error) {
 	meta, err := readPulumiMeta(ctx, b)
 	if err != nil {
 		return nil, err
@@ -70,6 +65,9 @@ func ensurePulumiMeta(ctx context.Context, b Bucket, e env.Env) (*pulumiMeta, er
 
 	if meta != nil {
 		return meta, nil
+	}
+	if readOnly {
+		return &pulumiMeta{Version: 0}, nil
 	}
 
 	// If there's no metadata file, we need to create one.
@@ -104,19 +102,6 @@ func ensurePulumiMeta(ctx context.Context, b Bucket, e env.Env) (*pulumiMeta, er
 	}
 
 	return meta, nil
-}
-
-func loadPulumiMeta(ctx context.Context, b Bucket, e env.Env, previewNoDecrypt bool) (*pulumiMeta, error) {
-	if !previewNoDecrypt {
-		return ensurePulumiMeta(ctx, b, e)
-	}
-	meta, err := readPulumiMeta(ctx, b)
-	if meta == nil && err == nil {
-		// Use the legacy version in memory so the backend applies its usual
-		// compatibility check without initializing the store.
-		meta = &pulumiMeta{Version: 0}
-	}
-	return meta, err
 }
 
 // readPulumiMeta loads the Pulumi state metadata from the bucket.

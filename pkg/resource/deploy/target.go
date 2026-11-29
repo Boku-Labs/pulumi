@@ -35,24 +35,6 @@ type Target struct {
 	PreviewNoDecrypt bool
 }
 
-func configWithUnknownSecrets(v any) any {
-	switch v := v.(type) {
-	case []any:
-		for i, item := range v {
-			v[i] = configWithUnknownSecrets(item)
-		}
-	case map[string]any:
-		for key, item := range v {
-			v[key] = configWithUnknownSecrets(item)
-		}
-	default:
-		if v == property.Computed {
-			return map[string]bool{"__pulumiUnknown": true}
-		}
-	}
-	return v
-}
-
 // ProgramConfig returns the string-encoded configuration supplied to plugins.
 func (t *Target) ProgramConfig() (map[config.Key]string, error) {
 	if !t.PreviewNoDecrypt {
@@ -71,11 +53,11 @@ func (t *Target) ProgramConfig() (map[config.Key]string, error) {
 		if !value.Object() {
 			continue
 		}
-		obj, err := value.ToObjectWithUnknownSecrets()
+		obj, err := value.ToObjectWithUnknownSecrets(map[string]bool{"__pulumiUnknown": true})
 		if err != nil {
 			return nil, fmt.Errorf("reading secure configuration key %q", key)
 		}
-		encoded, err := json.Marshal(configWithUnknownSecrets(obj))
+		encoded, err := json.Marshal(obj)
 		if err != nil {
 			return nil, fmt.Errorf("encoding secure configuration key %q", key)
 		}

@@ -303,16 +303,13 @@ func buildImportFile(
 	})
 }
 
-func validateNoDecryptRefresh(proj *workspace.Project, refresh string, runProgram bool) error {
+func validateNoDecryptRefresh(proj *workspace.Project, refresh string) error {
 	refreshOption, err := GetRefreshOption(proj, refresh)
 	if err != nil {
 		return err
 	}
 	if refreshOption {
 		return errors.New("--no-decrypt cannot be used with refresh; set --refresh=false to disable automatic refresh")
-	}
-	if runProgram {
-		return errors.New("--no-decrypt cannot be used with --run-program")
 	}
 	return nil
 }
@@ -404,8 +401,8 @@ func NewPreviewCmd() *cobra.Command {
 					return errors.New("--no-decrypt cannot be used with --show-secrets")
 				case importFilePath != "":
 					return errors.New("--no-decrypt cannot be used with --import-file")
-				case len(configArray) != 0 || configPath:
-					return errors.New("--no-decrypt cannot be used with --config or --config-path")
+				case len(configArray) != 0:
+					return errors.New("--no-decrypt cannot be used with --config")
 				case len(envOverrides) != 0:
 					return errors.New("--no-decrypt cannot be used with --override-env")
 				case ignoreProtect:
@@ -431,7 +428,7 @@ func NewPreviewCmd() *cobra.Command {
 					if proj.Runtime.Name() != "nodejs" {
 						return errors.New("--no-decrypt requires the Node.js runtime")
 					}
-					if err := validateNoDecryptRefresh(proj, refresh, runProgram); err != nil {
+					if err := validateNoDecryptRefresh(proj, refresh); err != nil {
 						return err
 					}
 				} else {
@@ -623,9 +620,12 @@ func NewPreviewCmd() *cobra.Command {
 				replaceURNs = append(replaceURNs, tr)
 			}
 
-			refreshOption, err := GetRefreshOption(proj, refresh)
-			if err != nil {
-				return err
+			var refreshOption bool
+			if !noDecrypt {
+				refreshOption, err = GetRefreshOption(proj, refresh)
+				if err != nil {
+					return err
+				}
 			}
 
 			autonamer, err := autonaming.ParseAutonamingConfig(autonamingStackContext(proj, s), cfg.Config, decrypter)
@@ -646,7 +646,7 @@ func NewPreviewCmd() *cobra.Command {
 					Debug:                     debug,
 					ShowSecrets:               showSecrets,
 					Refresh:                   refreshOption,
-					RefreshProgram:            runProgram,
+					RefreshProgram:            !noDecrypt && runProgram,
 					ReplaceTargets:            deploy.NewUrnTargets(replaceURNs),
 					UseLegacyDiff:             env.EnableLegacyDiff.Value(),
 					UseLegacyRefreshDiff:      env.EnableLegacyRefreshDiff.Value(),

@@ -103,7 +103,7 @@ func validateStackConfigValues(
 
 		if projectConfigType.IsExplicitlyTyped() {
 			if unknownSecrets && stackValue.Secure() {
-				content, err := stackValue.ToObjectWithUnknownSecrets()
+				content, err := stackValue.ToObjectWithUnknownSecrets(property.Computed)
 				if err != nil {
 					return fmt.Errorf("reading secure configuration key %q", key)
 				}

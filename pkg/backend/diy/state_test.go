@@ -586,6 +586,7 @@ func TestNoDecryptPreviewState(t *testing.T) {
 	outputs, err := client.GetStackOutputs(ctx, "organization/project/target", nil)
 	require.NoError(t, err)
 	assert.Equal(t, "v2:public", outputs.Get("public").AsString())
+	assert.False(t, outputs.Get("public").Secret())
 	assert.True(t, outputs.Get("unmarked").Secret())
 	assert.True(t, outputs.Get("unmarked").HasComputed())
 	nested := outputs.Get("nested").AsArray()

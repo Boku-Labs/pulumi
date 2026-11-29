@@ -207,16 +207,16 @@ func (c Value) ToObject() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return obj.marshalObjectValue(true, false), nil
+	return obj.marshalObjectValue(true, nil), nil
 }
 
-// ToObjectWithUnknownSecrets returns the configuration shape with secret leaves replaced by property.Computed.
-func (c Value) ToObjectWithUnknownSecrets() (any, error) {
+// ToObjectWithUnknownSecrets replaces secret leaves with the supplied non-nil unknown marker.
+func (c Value) ToObjectWithUnknownSecrets(unknown any) (any, error) {
 	obj, err := c.unmarshalObject()
 	if err != nil {
 		return nil, err
 	}
-	return obj.marshalObjectValue(true, true), nil
+	return obj.marshalObjectValue(true, unknown), nil
 }
 
 // ToCoercedObject returns the value as Map.Set stores it below the top level of a path: an untyped string that
@@ -226,7 +226,7 @@ func (c Value) ToCoercedObject() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return coerced.marshalObjectValue(false, false), nil
+	return coerced.marshalObjectValue(false, nil), nil
 }
 
 func (c Value) MarshalJSON() ([]byte, error) {

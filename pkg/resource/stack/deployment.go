@@ -561,9 +561,10 @@ func (mode secretReadMode) deserializeStackOutputs(
 		return nil, nil
 	}
 
-	return mode.deserializeStackOutputProperties(
-		ctx, *stackResource, deployment.SecretsProviders, secretsProv,
-	)
+	if mode == redactSecrets {
+		return deserializeResourceOutputs(*stackResource, unknownSecrets)
+	}
+	return DecryptStackOutputs(ctx, stackResource.Outputs, deployment.SecretsProviders, secretsProv)
 }
 
 // DecryptStackOutputs deserializes the serialized outputs of a root stack resource. It resolves
@@ -574,30 +575,23 @@ func DecryptStackOutputs(
 	secretsProviders *apitype.SecretsProvidersV1,
 	secretsProv secrets.Provider,
 ) (resource.PropertyMap, error) {
-	return decryptSecrets.deserializeStackOutputProperties(
-		ctx, apitype.ResourceV3{Outputs: outputs}, secretsProviders, secretsProv,
-	)
-}
+	secretsManager, err := initializeSecretsManager(ctx, secretsProviders, secretsProv)
+	if err != nil {
+		return nil, err
+	}
 
-func (mode secretReadMode) deserializeStackOutputProperties(
-	ctx context.Context,
-	res apitype.ResourceV3,
-	secretsProviders *apitype.SecretsProvidersV1,
-	secretsProv secrets.Provider,
-) (resource.PropertyMap, error) {
-	enqueue := func(ctx context.Context, dec BatchDecrypter) error {
-		for _, prop := range res.Outputs {
+	dec, err := primeDecrypter(ctx, secretsManager, func(ctx context.Context, dec BatchDecrypter) error {
+		for _, prop := range outputs {
 			if err := enqueueCiphertexts(ctx, dec, prop); err != nil {
 				return err
 			}
 		}
 		return nil
-	}
-	_, dec, err := mode.prepareSecrets(ctx, secretsProviders, secretsProv, enqueue)
+	})
 	if err != nil {
 		return nil, err
 	}
-	return deserializeResourceOutputs(res, dec)
+	return DeserializeProperties(outputs, dec)
 }
 
 // DeserializeDeploymentV3 deserializes a typed DeploymentV3 into a `deploy.Snapshot`.

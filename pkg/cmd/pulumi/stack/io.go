@@ -123,6 +123,10 @@ func (o LoadOption) SetCurrent() bool {
 func RequireStack(ctx context.Context, sink diag.Sink, ws pkgWorkspace.Context, lm cmdBackend.LoginManager,
 	stackName string, lopt LoadOption, opts display.Options, configFile string,
 ) (backend.Stack, error) {
+	if stackName == "" {
+		return requireCurrentStack(ctx, sink, ws, lm, lopt, opts, configFile)
+	}
+
 	// Try to read the current project
 	project, root, err := ws.ReadProject("")
 	if err != nil && !errors.Is(err, workspace.ErrProjectNotFound) {
@@ -134,15 +138,12 @@ func RequireStack(ctx context.Context, sink diag.Sink, ws pkgWorkspace.Context, 
 		return nil, err
 	}
 
-	stack, stackRef, err := lookupStack(ctx, ws, b, stackName)
+	stack, stackRef, err := lookupNamedStack(ctx, b, stackName)
 	if err != nil {
 		return nil, err
 	}
 	if stack != nil {
 		return stack, nil
-	}
-	if stackName == "" {
-		return ChooseStack(ctx, sink, ws, b, lopt, opts, configFile)
 	}
 
 	// No stack was found.  If we're in a terminal, prompt to create one.
@@ -165,6 +166,32 @@ func RequireStack(ctx context.Context, sink diag.Sink, ws pkgWorkspace.Context, 
 	return nil, backenderr.StackNotFoundError{StackName: stackName}
 }
 
+func requireCurrentStack(
+	ctx context.Context, sink diag.Sink, ws pkgWorkspace.Context,
+	lm cmdBackend.LoginManager, lopt LoadOption, opts display.Options, configFile string,
+) (backend.Stack, error) {
+	// Try to read the current project
+	project, _, err := ws.ReadProject("")
+	if err != nil && !errors.Is(err, workspace.ErrProjectNotFound) {
+		return nil, err
+	}
+
+	// Search for the current stack.
+	b, err := cmdBackend.CurrentBackend(ctx, ws, lm, project, opts)
+	if err != nil {
+		return nil, err
+	}
+	stack, err := state.CurrentStack(ctx, ws, b)
+	if err != nil {
+		return nil, err
+	} else if stack != nil {
+		return stack, nil
+	}
+
+	// If no current stack exists, and we are interactive, prompt to select or create one.
+	return ChooseStack(ctx, sink, ws, b, lopt, opts, configFile)
+}
+
 // RequireDIYPreviewStack requires an existing stack in the read-only preview backend.
 func RequireDIYPreviewStack(
 	ctx context.Context, ws pkgWorkspace.Context, lm cmdBackend.LoginManager, project *workspace.Project, name string,
@@ -173,7 +200,12 @@ func RequireDIYPreviewStack(
 	if err != nil {
 		return nil, err
 	}
-	s, _, err := lookupStack(ctx, ws, b, name)
+	var s backend.Stack
+	if name == "" {
+		s, err = state.CurrentStack(ctx, ws, b)
+	} else {
+		s, _, err = lookupNamedStack(ctx, b, name)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -186,13 +218,9 @@ func RequireDIYPreviewStack(
 	return s, nil
 }
 
-func lookupStack(
-	ctx context.Context, ws pkgWorkspace.Context, b backend.Backend, name string,
+func lookupNamedStack(
+	ctx context.Context, b backend.Backend, name string,
 ) (backend.Stack, backend.StackReference, error) {
-	if name == "" {
-		s, err := state.CurrentStack(ctx, ws, b)
-		return s, nil, err
-	}
 	ref, err := b.ParseStackReference(name)
 	if err != nil {
 		return nil, nil, err

@@ -67,9 +67,6 @@ func GetStackConfiguration(
 func GetRedactedStackConfiguration(
 	ctx context.Context, sink diag.Sink, s backend.Stack, project *workspace.Project, configFile string,
 ) (backend.StackConfiguration, config.Crypter, error) {
-	if loc := s.ConfigLocation(); loc.IsRemote || loc.ManagedEnvironment != "" {
-		return backend.StackConfiguration{}, nil, errors.New("--no-decrypt requires local stack configuration without ESC")
-	}
 	ps, err := cmdStack.LoadProjectStack(ctx, sink, project, s, configFile)
 	if err != nil {
 		return backend.StackConfiguration{}, nil, err
